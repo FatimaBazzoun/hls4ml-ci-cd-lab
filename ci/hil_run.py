@@ -74,23 +74,52 @@ def validate_private_key(key_path: Path) -> None:
         )
 
 
-def prepare_private_key(key_path: Path) -> Path:
+def read_private_key_bytes(key_value: str) -> bytes:
+    """Read a private key from a path or directly from a CI variable.
+
+    Args:
+        key_value: Path or raw private-key text from ``ZCU102_SSH_KEY``.
+
+    Returns:
+        Raw private-key bytes.
+    """
+    if (
+        "\n" in key_value
+        or "\\n" in key_value
+        or key_value.lstrip().startswith("-----BEGIN ")
+    ):
+        return key_value.encode("utf-8")
+
+    try:
+        return Path(key_value).read_bytes()
+    except OSError as exc:
+        raise ValueError(
+            "ZCU102_SSH_KEY must contain either the path supplied by a GitLab "
+            "file variable or the raw OpenSSH private key text."
+        ) from exc
+
+
+def prepare_private_key(key_value: str) -> Path:
     """Create a normalized temporary copy of a CI private key.
 
     Args:
-        key_path: Original key path from ``ZCU102_SSH_KEY``.
+        key_value: Path or raw private-key text from ``ZCU102_SSH_KEY``.
 
     Returns:
         Path to a sanitized temporary key file.
     """
-    normalized_key = normalize_private_key_bytes(key_path.read_bytes())
+    normalized_key = normalize_private_key_bytes(read_private_key_bytes(key_value))
 
     fd, sanitized_key_path = tempfile.mkstemp(prefix="zcu102_ssh_key_", text=False)
     os.close(fd)
     sanitized_key = Path(sanitized_key_path)
-    sanitized_key.write_bytes(normalized_key)
-    ensure_private_key_permissions(sanitized_key)
-    validate_private_key(sanitized_key)
+    try:
+        sanitized_key.write_bytes(normalized_key)
+        ensure_private_key_permissions(sanitized_key)
+        validate_private_key(sanitized_key)
+    except BaseException:
+        sanitized_key.unlink(missing_ok=True)
+        raise
     return sanitized_key
 
 
@@ -106,8 +135,7 @@ def main() -> int:
     remote_root = f"/home/xilinx/jupyter_notebooks/gflengas/hil_runs/{pipeline_id}"
     host = os.environ["ZCU102_HOST"]
     user = os.environ["ZCU102_USER"]
-    original_key_path = Path(os.environ["ZCU102_SSH_KEY"])
-    key_path = prepare_private_key(original_key_path)
+    key_path = prepare_private_key(os.environ["ZCU102_SSH_KEY"])
     ssh_base = [
         "ssh",
         "-i",

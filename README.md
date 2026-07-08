@@ -59,7 +59,7 @@ requirements.
 | `DASHBOARD_UPLOAD_BASE_URL` | empty | Upload base URL that accepts `curl -T ... -X PUT` |
 | `ZCU102_HOST` | unset | ZCU102 hostname or IP address |
 | `ZCU102_USER` | unset | SSH user for the ZCU102 |
-| `ZCU102_SSH_KEY` | unset | GitLab file variable containing the private SSH key |
+| `ZCU102_SSH_KEY` | unset | Private SSH key as a GitLab file variable or raw key text |
 
 If `DASHBOARD_UPLOAD_BASE_URL` is not set, the rendered dashboard stays as a
 GitLab job artifact. If both dashboard URL variables are set, the pipeline
