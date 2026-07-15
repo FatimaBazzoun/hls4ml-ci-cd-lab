@@ -5,3 +5,4 @@ ci_artifacts/
 *.pyc
 __pycache__/
 poster/
+week1_notes/artifacts/
