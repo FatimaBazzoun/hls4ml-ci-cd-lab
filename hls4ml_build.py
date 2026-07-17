@@ -1,14 +1,22 @@
 """Build one Keras/QKeras model with hls4ml's Vitis Unified backend."""
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 
 import hls4ml
+import numpy as np
 from hls4ml.utils.config import config_from_keras_model
 from qkeras.utils import load_qmodel
+
+from ci.csim_compare import compare_files, parse_tolerance
+from ci.parse_csynth_report import parse_and_preserve
 
 
 def configure_common(config: dict, model) -> None:
@@ -41,7 +49,21 @@ def configure_common(config: dict, model) -> None:
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments for a single hls4ml build."""
     parser = argparse.ArgumentParser(description="HLS4ML build (Vitis Unified)")
-    parser.add_argument("--model", required=True, help="Path to Keras model file")
+    parser.add_argument("--model", help="Path to Keras model file")
+    parser.add_argument("--inputs", help="NumPy inputs used for C simulation")
+    parser.add_argument(
+        "--csim-atol",
+        help="Required absolute tolerance for the Stage 1 C-simulation comparison",
+    )
+    parser.add_argument(
+        "--csim-rtol",
+        help="Required relative tolerance for the Stage 1 C-simulation comparison",
+    )
+    parser.add_argument(
+        "--continue-after-synth",
+        action="store_true",
+        help="Continue a restored Stage 1 project with package, cosim, and implementation",
+    )
     parser.add_argument("--csim", action="store_true", help="Run C simulation")
     parser.add_argument("--cosim", action="store_true", help="Run RTL co-simulation")
     parser.add_argument("--synth", action="store_true", help="Run synthesis")
@@ -63,15 +85,347 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def require_tool(name: str) -> None:
+    """Fail clearly when a required Vitis executable is unavailable."""
+    if shutil.which(name) is None:
+        raise RuntimeError(f"Required Vitis executable not found on PATH: {name}")
+
+
+def stage1_tolerances(args: argparse.Namespace) -> tuple[float, float]:
+    """Validate explicit Stage 1 comparison tolerances from the CLI."""
+    try:
+        atol = parse_tolerance(args.csim_atol, "--csim-atol")
+        rtol = parse_tolerance(args.csim_rtol, "--csim-rtol")
+    except ValueError as exc:
+        raise ValueError(
+            f"{exc} Pass both --csim-atol and --csim-rtol. In GitLab, set "
+            "CSIM_ATOL and CSIM_RTOL for the pipeline run."
+        ) from exc
+    return atol, rtol
+
+
+def run_command(command: list[str], cwd: Path, task: str) -> None:
+    """Run one Stage 1 command and fail immediately on an error."""
+    print(f"Running {task}: {' '.join(command)}")
+    subprocess.run(command, cwd=cwd, check=True)
+
+
+def generated_top(config_path: Path) -> str:
+    """Read the generated synthesis top from the hls4ml configuration."""
+    for line in config_path.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == "syn.top" and value.strip():
+            return value.strip()
+    raise ValueError(f"Generated configuration has no syn.top value: {config_path}")
+
+
+def write_build_metadata(
+    path: Path,
+    *,
+    model: str,
+    output_dir: Path,
+    workspace: Path,
+    project_name: str,
+    top: str,
+    csynth_report: Path,
+) -> None:
+    """Write small Stage 1 path/configuration metadata."""
+    report_stat = csynth_report.stat()
+    metadata = {
+        "model": model,
+        "output_dir": str(output_dir),
+        "workspace": str(workspace),
+        "project_name": project_name,
+        "top": top,
+        "operations": ["csim", "csynth"],
+        "csynth_report": str(csynth_report),
+        "csynth_report_sha256": sha256_file(csynth_report),
+        "csynth_report_mtime_ns": report_stat.st_mtime_ns,
+    }
+    path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
+def sha256_file(path: Path) -> str:
+    """Return the SHA-256 checksum of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_build_metadata(path: Path) -> dict[str, object]:
+    """Load and validate Stage 1 continuation metadata."""
+    if not path.exists():
+        raise FileNotFoundError(f"Stage 1 build metadata not found: {path}")
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid Stage 1 build metadata: {path}") from exc
+    required = {
+        "model",
+        "output_dir",
+        "project_name",
+        "top",
+        "csynth_report",
+        "csynth_report_sha256",
+        "csynth_report_mtime_ns",
+    }
+    missing = sorted(required - metadata.keys())
+    if missing:
+        raise ValueError(
+            f"Stage 1 build metadata is missing required fields: {', '.join(missing)}"
+        )
+    return metadata
+
+
+def relocate_text_file(path: Path, old_root: Path, new_root: Path) -> None:
+    """Relocate only occurrences of the recorded Stage 1 output prefix."""
+    if not path.exists():
+        raise FileNotFoundError(f"Required generated configuration not found: {path}")
+    text = path.read_text(encoding="utf-8")
+    old_prefix = str(old_root)
+    new_prefix = str(new_root)
+    relocated = text.replace(old_prefix, new_prefix)
+    path.write_text(relocated, encoding="utf-8")
+    if old_prefix != new_prefix and old_prefix in path.read_text(encoding="utf-8"):
+        raise ValueError(f"Path relocation is incomplete in {path}")
+
+
+def config_referenced_paths(config_path: Path) -> list[Path]:
+    """Return generated source/testbench paths referenced by an HLS config."""
+    references: list[Path] = []
+    for line in config_path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        key, separator, value = stripped.partition("=")
+        if not separator or key not in {
+            "syn.file",
+            "syn.file_cflags",
+            "tb.file",
+            "tb.file_cflags",
+        }:
+            continue
+        references.append(Path(value.split(",", 1)[0]))
+    return references
+
+
+def validate_continuation_project(
+    output_dir: Path, project_name: str, top: str
+) -> tuple[Path, Path, Path]:
+    """Validate restored files needed by package, cosim, and implementation."""
+    workspace = output_dir / "vitis_workspace"
+    hls_work_dir = workspace / project_name
+    hls_exec_dir = hls_work_dir / "vitis_unified_project"
+    linker_dir = workspace / "system_link"
+    required = [
+        output_dir / "hls_kernel_config.cfg",
+        output_dir / "hls_kernel_config_csim.cfg",
+        output_dir / "hls_kernel_config_cosim.cfg",
+        output_dir / "firmware",
+        output_dir / "myproject_test.cpp",
+        output_dir / "tb_data",
+        hls_work_dir / "vitis-comp.json",
+        hls_exec_dir,
+        linker_dir / "link_system.sh",
+        linker_dir / "link_system.cfg",
+        workspace / "zcu102/tcl_scripts",
+    ]
+    missing = [str(path) for path in required if not path.exists()]
+    if missing:
+        raise FileNotFoundError(
+            "Restored Stage 1 project is incomplete; missing:\n - "
+            + "\n - ".join(missing)
+        )
+    generated_top_name = generated_top(output_dir / "hls_kernel_config_csim.cfg")
+    if generated_top_name != top:
+        raise ValueError(
+            f"Restored synthesis top {generated_top_name!r} does not match "
+            f"Stage 1 metadata {top!r}."
+        )
+    return hls_work_dir, hls_exec_dir, linker_dir
+
+
+def verify_report_fingerprint(
+    report: Path, expected_sha256: str, expected_mtime_ns: int, operation: str
+) -> None:
+    """Fail on report-content changes and warn on timestamp-only changes."""
+    current_sha256 = sha256_file(report)
+    current_mtime_ns = report.stat().st_mtime_ns
+    print(
+        f"{operation}_CSYNTH_REPORT path={report} sha256={current_sha256} "
+        f"mtime_ns={current_mtime_ns}"
+    )
+    if current_sha256 != expected_sha256:
+        raise RuntimeError(
+            f"C-synthesis report content changed during {operation}; "
+            "the continuation may have rerun synthesis."
+        )
+    if current_mtime_ns != expected_mtime_ns:
+        print(
+            f"WARNING: C-synthesis report timestamp changed during {operation} "
+            "while its checksum remained unchanged."
+        )
+
+
+def continue_after_synth() -> int:
+    """Continue a restored Stage 1 project without conversion or synthesis."""
+    run_dir = Path.cwd().resolve()
+    metadata_path = run_dir / "stage1_artifacts/build_metadata.json"
+    metadata = load_build_metadata(metadata_path)
+    old_output_dir = Path(str(metadata["output_dir"]))
+    model = str(metadata["model"])
+    project_name = str(metadata["project_name"])
+    top = str(metadata["top"])
+    output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
+
+    if not output_dir.exists():
+        raise FileNotFoundError(f"Restored Stage 1 output directory not found: {output_dir}")
+
+    generated_files = [
+        output_dir / "hls_kernel_config.cfg",
+        output_dir / "hls_kernel_config_csim.cfg",
+        output_dir / "hls_kernel_config_cosim.cfg",
+        output_dir / f"vitis_workspace/{project_name}/vitis-comp.json",
+    ]
+    for path in generated_files:
+        relocate_text_file(path, old_output_dir, output_dir)
+
+    hls_work_dir, _, linker_dir = validate_continuation_project(
+        output_dir, project_name, top
+    )
+    for config_path in (
+        output_dir / "hls_kernel_config_csim.cfg",
+        output_dir / "hls_kernel_config_cosim.cfg",
+    ):
+        missing_references = [
+            str(path)
+            for path in config_referenced_paths(config_path)
+            if not path.exists()
+        ]
+        if missing_references:
+            raise FileNotFoundError(
+                f"Generated configuration {config_path} references missing paths:\n - "
+                + "\n - ".join(missing_references)
+            )
+
+    report = Path(str(metadata["csynth_report"]))
+    try:
+        report = output_dir / report.relative_to(old_output_dir)
+    except ValueError:
+        report = run_dir / "stage1_artifacts/reports" / report.name
+    if not report.exists():
+        raise FileNotFoundError(f"Preserved C-synthesis report not found: {report}")
+
+    expected_sha256 = str(metadata["csynth_report_sha256"])
+    expected_mtime_ns = int(metadata["csynth_report_mtime_ns"])
+    verify_report_fingerprint(
+        report, expected_sha256, expected_mtime_ns, "STAGE2_BEFORE_PACKAGE"
+    )
+
+    require_tool("vitis-run")
+    shutil.copy2(
+        output_dir / "hls_kernel_config_csim.cfg",
+        output_dir / "hls_kernel_config.cfg",
+    )
+    print("STAGE2_PACKAGE_START")
+    run_command(
+        [
+            "vitis-run",
+            "--mode",
+            "hls",
+            "--package",
+            "--config",
+            str(output_dir / "hls_kernel_config.cfg"),
+            "--work_dir",
+            "vitis_unified_project",
+        ],
+        hls_work_dir,
+        "HLS package",
+    )
+    print("STAGE2_PACKAGE_COMPLETE")
+    verify_report_fingerprint(
+        report, expected_sha256, expected_mtime_ns, "STAGE2_AFTER_PACKAGE"
+    )
+
+    cosim_config = output_dir / "hls_kernel_config_cosim.cfg"
+    shutil.copy2(cosim_config, output_dir / "hls_kernel_config.cfg")
+    active_config = output_dir / "hls_kernel_config.cfg"
+    active_config.write_text(
+        active_config.read_text(encoding="utf-8").replace(
+            "{ENABLE_FIFO_SIZING}", "false"
+        ),
+        encoding="utf-8",
+    )
+    print("STAGE2_COSIM_START")
+    run_command(
+        [
+            "vitis-run",
+            "--mode",
+            "hls",
+            "--cosim",
+            "--config",
+            str(active_config),
+            "--work_dir",
+            "vitis_unified_project",
+        ],
+        hls_work_dir,
+        "RTL cosimulation",
+    )
+    print("STAGE2_COSIM_COMPLETE")
+    verify_report_fingerprint(
+        report, expected_sha256, expected_mtime_ns, "STAGE2_AFTER_COSIM"
+    )
+
+    print("STAGE2_IMPLEMENTATION_START")
+    run_command(["./link_system.sh"], linker_dir, "implementation and bitstream")
+    print("STAGE2_IMPLEMENTATION_COMPLETE")
+    return 0
+
+
 def main() -> int:
     """Convert and optionally build one model with the Vitis Unified backend."""
     args = parse_args()
+
+    if args.continue_after_synth:
+        if any(
+            (
+                args.model,
+                args.inputs,
+                args.csim_atol,
+                args.csim_rtol,
+                args.csim,
+                args.cosim,
+                args.synth,
+                args.bitfile,
+                args.export,
+            )
+        ):
+            raise SystemExit(
+                "--continue-after-synth cannot be combined with model conversion or build flags."
+            )
+        try:
+            return continue_after_synth()
+        except Exception as exc:
+            print(f"\nError: {exc}")
+            import traceback
+
+            traceback.print_exc()
+            return 1
+
+    if not args.model:
+        raise SystemExit("--model is required unless --continue-after-synth is used.")
 
     model_stem = Path(args.model).stem
     max_stem_len = 18 - len("_project")
     proj_stem = model_stem[:max_stem_len] if len(model_stem) > max_stem_len else model_stem
     project_name = f"{proj_stem}_project"
     output_dir = Path(f"hls4ml_project_{model_stem}_unified").resolve()
+    stage1_artifacts = Path("stage1_artifacts").resolve()
+    stage1_mode = args.csim and args.synth and not (
+        args.cosim or args.bitfile or args.export
+    )
 
     print("\n" + "=" * 60)
     print("HLS4ML Build Script (vitis_unified)")
@@ -88,9 +442,23 @@ def main() -> int:
     print("=" * 60 + "\n")
 
     try:
+        if stage1_mode:
+            atol, rtol = stage1_tolerances(args)
+
         print("[1/4] Loading model...")
         loaded_model = load_qmodel(args.model)
         print("Model loaded\n")
+
+        input_path = Path(args.inputs).resolve() if args.inputs else None
+        reference_path = Path("keras_reference_predictions.npy").resolve()
+        if stage1_mode:
+            if input_path is None:
+                raise ValueError("--inputs is required for the Stage 1 --csim --synth flow.")
+            if not input_path.exists():
+                raise FileNotFoundError(f"C-simulation input file not found: {input_path}")
+            inputs = np.load(input_path)
+            reference = loaded_model.predict(inputs, verbose=0)
+            np.save(reference_path, reference)
 
         print("[2/4] Generating HLS4ML config...")
         config = config_from_keras_model(loaded_model, granularity="name")
@@ -116,12 +484,95 @@ def main() -> int:
             output_type="float",
             xpfmPath=args.xpfm_path,
             axi_mode=args.axi_mode,
+            input_data_tb=str(input_path) if stage1_mode else None,
+            output_data_tb=str(reference_path) if stage1_mode else None,
         )
         hls_model.compile()
         print("Project files generated\n")
 
-        if args.csim or args.cosim or args.synth or args.bitfile or args.export:
-            print("[4/4] Running HLS build...")
+        writer = hls_model.config.backend.writer
+        hls_work_dir = Path(writer.get_vitis_hls_dir(hls_model)).resolve()
+        workspace = Path(writer.get_vitis_unified_working_directory(hls_model)).resolve()
+        config_path = output_dir / "hls_kernel_config.cfg"
+        top = generated_top(output_dir / "hls_kernel_config_csim.cfg")
+
+        if stage1_mode:
+            require_tool("vitis-run")
+            hls_model.config.backend.prepare_sim_config_file(hls_model, True, False)
+            print("STAGE1_CSIM_START")
+            run_command(
+                [
+                    "vitis-run",
+                    "--mode",
+                    "hls",
+                    "--csim",
+                    "--config",
+                    str(config_path),
+                    "--work_dir",
+                    "vitis_unified_project",
+                ],
+                hls_work_dir,
+                "C simulation",
+            )
+            print("STAGE1_CSIM_COMPLETE")
+            compare_files(
+                model_stem,
+                reference_path,
+                output_dir / "tb_data/csim_results.log",
+                stage1_artifacts / "csim_comparison.json",
+                atol=atol,
+                rtol=rtol,
+            )
+            print("STAGE1_COMPARISON_COMPLETE")
+            print("C-simulation comparison passed\n")
+
+            require_tool("v++")
+            hls_model.config.backend.prepare_sim_config_file(hls_model, True, False)
+            print("STAGE1_CSYNTH_START")
+            run_command(
+                [
+                    "v++",
+                    "-c",
+                    "--mode",
+                    "hls",
+                    "--config",
+                    str(config_path),
+                    "--work_dir",
+                    "vitis_unified_project",
+                ],
+                hls_work_dir,
+                "C synthesis",
+            )
+            print("STAGE1_CSYNTH_COMPLETE")
+            csynth_result = parse_and_preserve(
+                model=model_stem,
+                output_dir=output_dir,
+                workspace=workspace,
+                expected_top=top,
+                artifact_dir=stage1_artifacts,
+                job_root=Path.cwd(),
+            )
+            print("C-synthesis report parsed\n")
+
+            stage1_artifacts.mkdir(parents=True, exist_ok=True)
+            csynth_report = Path(str(csynth_result["source_report"])).resolve()
+            report_stat = csynth_report.stat()
+            print(
+                f"STAGE1_CSYNTH_REPORT path={csynth_report} "
+                f"sha256={sha256_file(csynth_report)} "
+                f"mtime_ns={report_stat.st_mtime_ns}"
+            )
+            write_build_metadata(
+                stage1_artifacts / "build_metadata.json",
+                model=model_stem,
+                output_dir=output_dir,
+                workspace=workspace,
+                project_name=project_name,
+                top=top,
+                csynth_report=csynth_report,
+            )
+        elif args.csim or args.cosim or args.synth or args.bitfile or args.export:
+            print("[4/4] Running legacy HLS build...")
             hls_model.build(
                 csim=args.csim,
                 cosim=args.cosim,

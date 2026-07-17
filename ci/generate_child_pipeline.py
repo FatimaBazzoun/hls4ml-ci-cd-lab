@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """
-Generate a child GitLab CI pipeline that builds each model in parallel
-through the vitis_unified backend, then compares, runs HIL, and renders
-a dashboard.
+Generate staged per-model builds followed by comparison, HIL, and results.
 """
 
 from pathlib import Path
 import re
 
 VITIS_IMAGE = "$VITIS_IMAGE"
-BUILD_CMD = "python3 -u hls4ml_build.py --synth --cosim --export --bitfile"
+STAGE1_CMD = (
+    'python3 -u ../../hls4ml_build.py --csim --synth '
+    '--csim-atol "$CSIM_ATOL" --csim-rtol "$CSIM_RTOL"'
+)
+CONTINUE_CMD = "python3 -u ../../hls4ml_build.py --continue-after-synth"
 
 
 def slug(value: str) -> str:
@@ -34,42 +36,105 @@ def main() -> None:
         raise SystemExit("No models selected.")
 
     lines: list[str] = []
-    lines.extend(["stages:", "  - build", "  - compare", "  - hil", "  - results", ""])
+    lines.extend(
+        ["stages:", "  - stage1", "  - build", "  - compare", "  - hil", "  - results", ""]
+    )
 
     all_build_jobs: list[str] = []
 
     for model_path in models:
         model_stub = Path(model_path).stem
         model_slug = slug(model_stub)
-        job = f"build_{model_slug}"
-        all_build_jobs.append(job)
+        stage1_job = f"stage1_{model_slug}"
+        build_job = f"build_{model_slug}"
+        all_build_jobs.append(build_job)
         model_filename = Path(model_path).name
+        project_dir = f"hls4ml_project_{model_stub}_unified"
 
-        lines.append(f"{job}:")
-        lines.append("  stage: build")
+        lines.append(f"{stage1_job}:")
+        lines.append("  stage: stage1")
         lines.append(f"  image: {VITIS_IMAGE}")
         lines.append("  tags:")
         lines.append("    - ${HLS4ML_RUNNER_TAG}")
-        lines.append("  allow_failure: true")
         lines.append("  needs:")
         lines.append("    - pipeline: $PARENT_PIPELINE_ID")
         lines.append("      job: check")
         lines.append("      artifacts: true")
         lines.append("  script:")
+        lines.append("    - set -euo pipefail")
         lines.append("    - source /opt/conda/etc/profile.d/conda.sh")
         lines.append("    - mkdir -p ci_artifacts")
         lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
         lines.append(f"    - run_dir=\"results/{model_stub}\"")
         lines.append(f"    - mkdir -p \"$run_dir\"")
         lines.append(f"    - cp \"{model_path}\" \"$run_dir/{model_filename}\"")
-        lines.append("    - cp hls4ml_build.py \"$run_dir/\"")
         lines.append("    - cd \"$run_dir\"")
         lines.append("    - conda activate hls4ml-base")
         lines.append(
-            f"    - python3 ../../ci/model_metadata.py --model {model_filename} --output model_info.json "
-            f"--inputs ../../models/X_test_{model_stub}.npy --labels ../../models/labels_test_{model_stub}.npy"
+            "    - ': \"${CSIM_ATOL:?CSIM_ATOL is required; set it for this pipeline run}\"'"
         )
-        lines.append(f"    - {BUILD_CMD} --model {model_filename} 2>&1")
+        lines.append(
+            "    - ': \"${CSIM_RTOL:?CSIM_RTOL is required; set it for this pipeline run}\"'"
+        )
+        lines.append(
+            f"    - python3 ../../ci/model_metadata.py --model {model_filename} "
+            f"--output model_info.json --inputs ../../models/X_test_{model_stub}.npy "
+            f"--labels ../../models/labels_test_{model_stub}.npy"
+        )
+        lines.append(
+            f"    - {STAGE1_CMD} --model {model_filename} "
+            f"--inputs ../../models/X_test_{model_stub}.npy"
+        )
+        lines.append("  artifacts:")
+        lines.append("    when: always")
+        lines.append("    expire_in: 2 days")
+        lines.append("    paths:")
+        lines.append("      - ci_artifacts/base_env.tar.gz")
+        lines.append(f"      - results/{model_stub}/{model_filename}")
+        lines.append(f"      - results/{model_stub}/model_info.json")
+        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config.cfg")
+        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config_csim.cfg")
+        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config_cosim.cfg")
+        lines.append(f"      - results/{model_stub}/{project_dir}/firmware/")
+        lines.append(f"      - results/{model_stub}/{project_dir}/myproject_test.cpp")
+        lines.append(f"      - results/{model_stub}/{project_dir}/tb_data/")
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/export/axi_stream_driver.py"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/*/vitis-comp.json"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/*/vitis_unified_project/"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/system_link/link_system.sh"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/system_link/link_system.cfg"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/zcu102/tcl_scripts/"
+        )
+        lines.append(f"      - results/{model_stub}/stage1_artifacts/")
+        lines.append("")
+
+        lines.append(f"{build_job}:")
+        lines.append("  stage: build")
+        lines.append(f"  image: {VITIS_IMAGE}")
+        lines.append("  tags:")
+        lines.append("    - ${HLS4ML_RUNNER_TAG}")
+        lines.append("  allow_failure: true")
+        lines.append("  needs:")
+        lines.append(f"    - job: {stage1_job}")
+        lines.append("      artifacts: true")
+        lines.append("  script:")
+        lines.append("    - set -euo pipefail")
+        lines.append("    - source /opt/conda/etc/profile.d/conda.sh")
+        lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
+        lines.append(f"    - cd \"results/{model_stub}\"")
+        lines.append("    - conda activate hls4ml-base")
+        lines.append(f"    - {CONTINUE_CMD}")
         lines.append("  artifacts:")
         lines.append("    when: always")
         lines.append("    paths:")
@@ -100,11 +165,6 @@ def main() -> None:
             "      - ci_artifacts/model_comparison.json",
             "      - ci_artifacts/*/",
             "",
-        ]
-    )
-
-    lines.extend(
-        [
             "hil_run:",
             "  stage: hil",
             "  image: $VITIS_IMAGE",
@@ -120,11 +180,6 @@ def main() -> None:
             "    paths:",
             "      - ci_artifacts/model_comparison.json",
             "",
-        ]
-    )
-
-    lines.extend(
-        [
             "render_results:",
             "  stage: results",
             "  image: $VITIS_IMAGE",

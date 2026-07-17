@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import hls4ml_build
+
+
+class VitisContinuationTests(unittest.TestCase):
+    def make_project(self, root: Path) -> tuple[Path, Path, Path]:
+        model = "demo"
+        project = "demo_project"
+        top = "demo_project_axi_stream"
+        output = root / "hls4ml_project_demo_unified"
+        old_output = Path("/old/gitlab/job/hls4ml_project_demo_unified")
+        hls_work = output / f"vitis_workspace/{project}"
+        hls_exec = hls_work / "vitis_unified_project"
+        linker = output / "vitis_workspace/system_link"
+        for directory in (
+            output / "firmware/weights",
+            output / "tb_data",
+            hls_exec,
+            linker,
+            output / "vitis_workspace/zcu102/tcl_scripts",
+            root / "stage1_artifacts/reports",
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+        (output / "firmware/demo.cpp").write_text("// source\n", encoding="utf-8")
+        (output / "myproject_test.cpp").write_text("// test\n", encoding="utf-8")
+        report = hls_exec / f"{top}_csynth.xml"
+        report.write_text("<profile/>\n", encoding="utf-8")
+        config = "\n".join(
+            [
+                f"syn.file={old_output}/firmware/demo.cpp",
+                f"syn.top={top}",
+                f"tb.file={old_output}/myproject_test.cpp",
+                f"tb.file={old_output}/firmware/weights",
+                f"tb.file={old_output}/tb_data",
+                "cosim.enable_fifo_sizing={ENABLE_FIFO_SIZING}",
+                "",
+            ]
+        )
+        for name in (
+            "hls_kernel_config.cfg",
+            "hls_kernel_config_csim.cfg",
+            "hls_kernel_config_cosim.cfg",
+        ):
+            (output / name).write_text(config, encoding="utf-8")
+        (hls_work / "vitis-comp.json").write_text(
+            json.dumps(
+                {
+                    "configuration": {
+                        "configFiles": [str(old_output / "hls_kernel_config.cfg")]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (linker / "link_system.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+        (linker / "link_system.cfg").write_text("", encoding="utf-8")
+
+        metadata = {
+            "model": model,
+            "output_dir": str(old_output),
+            "project_name": project,
+            "top": top,
+            "csynth_report": str(
+                old_output / f"vitis_workspace/{project}/vitis_unified_project/{report.name}"
+            ),
+            "csynth_report_sha256": hls4ml_build.sha256_file(report),
+            "csynth_report_mtime_ns": report.stat().st_mtime_ns,
+        }
+        metadata_path = root / "stage1_artifacts/build_metadata.json"
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        return output, report, metadata_path
+
+    def test_continuation_order_and_relocation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, _, _ = self.make_project(root)
+            calls: list[tuple[list[str], Path, str]] = []
+
+            def record(command, cwd, task):
+                calls.append((command, cwd, task))
+
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(hls4ml_build, "require_tool"), mock.patch.object(
+                    hls4ml_build, "run_command", side_effect=record
+                ):
+                    self.assertEqual(hls4ml_build.continue_after_synth(), 0)
+            finally:
+                os.chdir(previous)
+
+            self.assertEqual(
+                [call[0][3] if call[0][0] == "vitis-run" else call[0][0] for call in calls],
+                ["--package", "--cosim", "./link_system.sh"],
+            )
+            self.assertNotIn(
+                "/old/gitlab/job",
+                (output / "hls_kernel_config_csim.cfg").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                str(output),
+                (output / "hls_kernel_config_csim.cfg").read_text(encoding="utf-8"),
+            )
+            self.assertNotIn(
+                "/old/gitlab/job",
+                (output / "vitis_workspace/demo_project/vitis-comp.json").read_text(
+                    encoding="utf-8"
+                ),
+            )
+
+    def test_missing_workspace_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, _, _ = self.make_project(root)
+            missing = root / "hls4ml_project_demo_unified/vitis_workspace/demo_project/vitis_unified_project"
+            shutil.rmtree(missing)
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with self.assertRaisesRegex(FileNotFoundError, "incomplete"):
+                    hls4ml_build.continue_after_synth()
+            finally:
+                os.chdir(previous)
+
+    def test_invalid_metadata_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metadata = root / "stage1_artifacts/build_metadata.json"
+            metadata.parent.mkdir()
+            metadata.write_text("{}", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with self.assertRaisesRegex(ValueError, "missing required fields"):
+                    hls4ml_build.continue_after_synth()
+            finally:
+                os.chdir(previous)
+
+    def test_continue_mode_does_not_load_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_project(root)
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(
+                    hls4ml_build, "load_qmodel"
+                ) as load_model, mock.patch.object(
+                    hls4ml_build, "require_tool"
+                ), mock.patch.object(
+                    hls4ml_build, "run_command"
+                ), mock.patch(
+                    "sys.argv", ["hls4ml_build.py", "--continue-after-synth"]
+                ):
+                    self.assertEqual(hls4ml_build.main(), 0)
+                    load_model.assert_not_called()
+            finally:
+                os.chdir(previous)
+
+
+if __name__ == "__main__":
+    unittest.main()

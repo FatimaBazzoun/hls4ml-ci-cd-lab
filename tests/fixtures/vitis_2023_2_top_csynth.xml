@@ -1,0 +1,23 @@
+<profile>
+  <ReportVersion><Version>2023.2</Version></ReportVersion>
+  <UserAssignments>
+    <TopModelName>demo_project_axi_stream</TopModelName>
+  </UserAssignments>
+  <PerformanceEstimates>
+    <SummaryOfOverallLatency>
+      <unit>clock cycles</unit>
+      <Best-caseLatency>12</Best-caseLatency>
+      <Worst-caseLatency>18</Worst-caseLatency>
+      <Interval-min>2</Interval-min>
+      <Interval-max>4</Interval-max>
+    </SummaryOfOverallLatency>
+  </PerformanceEstimates>
+  <AreaEstimates>
+    <Resources>
+      <BRAM_18K>3</BRAM_18K>
+      <DSP>19</DSP>
+      <FF>5269</FF>
+      <LUT>11029</LUT>
+    </Resources>
+  </AreaEstimates>
+</profile>
