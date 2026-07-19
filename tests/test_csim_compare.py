@@ -14,6 +14,70 @@ from ci.csim_compare import compare_files, compare_outputs, parse_tolerance
 
 
 class CsimComparisonTests(unittest.TestCase):
+    def test_common_precision_preserves_final_dense_and_softmax_accumulators(self) -> None:
+        config = {
+            "Model": {},
+            "LayerName": {
+                "conv1_bn": {"Precision": {"accum": "conv-auto"}},
+                "output_dense": {"Precision": {"accum": "dense-auto"}},
+                "output_dense_linear": {"Precision": {"accum": "linear-auto"}},
+                "softmax": {
+                    "Precision": {"accum": "softmax-auto", "result": "result-auto"}
+                },
+            },
+        }
+        model = SimpleNamespace(
+            name="fashion_dense_8_bit",
+            layers=[
+                SimpleNamespace(name="conv1_bn"),
+                SimpleNamespace(name="output_dense"),
+                SimpleNamespace(name="softmax"),
+            ],
+        )
+
+        hls4ml_build.configure_common(config, model)
+
+        self.assertEqual(config["LayerName"]["conv1_bn"]["Precision"]["accum"], "fixed<8,4>")
+        self.assertEqual(config["LayerName"]["output_dense"]["Precision"]["accum"], "dense-auto")
+        self.assertEqual(
+            config["LayerName"]["output_dense_linear"]["Precision"]["accum"],
+            "linear-auto",
+        )
+        self.assertEqual(config["LayerName"]["softmax"]["Precision"]["accum"], "softmax-auto")
+        self.assertEqual(
+            config["LayerName"]["softmax"]["Precision"]["result"],
+            "fixed<8,4,RND,SAT>",
+        )
+
+    def test_common_precision_handles_only_generated_output_layer_names_present(self) -> None:
+        config = {
+            "Model": {},
+            "LayerName": {
+                "hidden_dense": {"Precision": {"accum": "hidden-auto"}},
+                "output_dense_linear": {"Precision": {"result": "linear-auto"}},
+                "softmax": {"Precision": {"result": "softmax-auto"}},
+            },
+        }
+        model = SimpleNamespace(
+            name="fashion_dense_8_bit",
+            layers=[
+                SimpleNamespace(name="hidden_dense"),
+                SimpleNamespace(name="output_dense_linear"),
+                SimpleNamespace(name="softmax"),
+            ],
+        )
+
+        hls4ml_build.configure_common(config, model)
+
+        self.assertEqual(
+            config["LayerName"]["hidden_dense"]["Precision"]["accum"],
+            "fixed<8,4>",
+        )
+        self.assertNotIn(
+            "accum", config["LayerName"]["output_dense_linear"]["Precision"]
+        )
+        self.assertNotIn("accum", config["LayerName"]["softmax"]["Precision"])
+
     def test_equal_outputs_pass(self) -> None:
         values = np.array([[1.0, 2.0]])
         result = compare_outputs("model", values, values, atol=0.0, rtol=0.0)
