@@ -14,6 +14,41 @@ from ci.csim_compare import compare_files, compare_outputs, parse_tolerance
 
 
 class CsimComparisonTests(unittest.TestCase):
+    def test_generated_softmax_tables_and_inferred_accumulators(self) -> None:
+        import hls4ml
+        from qkeras.utils import load_qmodel
+
+        repository = Path(__file__).resolve().parents[1]
+        model = load_qmodel(repository / "models/fashion_dense_8_bit.h5")
+        config = hls4ml.utils.config_from_keras_model(model, granularity="name")
+        hls4ml_build.configure_common(config, model)
+
+        with tempfile.TemporaryDirectory(dir="/tmp") as output_dir:
+            hls_model = hls4ml.converters.convert_from_keras_model(
+                model,
+                hls_config=config,
+                output_dir=output_dir,
+                project_name="precision_test",
+                backend="Vitis",
+                part="xczu9eg-ffvb1156-2-e",
+                clock_period="5ns",
+                io_type="io_stream",
+            )
+            hls_model.write()
+            firmware = Path(output_dir) / "firmware"
+            defines = (firmware / "defines.h").read_text(encoding="utf-8")
+            parameters = (firmware / "parameters.h").read_text(encoding="utf-8")
+
+        self.assertIn("static const unsigned exp_table_size = 16384;", parameters)
+        self.assertIn("static const unsigned inv_table_size = 16384;", parameters)
+        self.assertIn("typedef ap_fixed<16,6> model_default_t;", defines)
+        self.assertNotIn("conv1_bn_accum_t", defines)
+        self.assertNotIn("pool1_accum_t", defines)
+        self.assertIn(
+            "nnet::array<ap_fixed<8,4,AP_RND,AP_SAT,0>, 10*1> result_t;",
+            defines,
+        )
+
     def test_common_precision_preserves_final_dense_and_softmax_accumulators(self) -> None:
         config = {
             "Model": {},
@@ -48,6 +83,130 @@ class CsimComparisonTests(unittest.TestCase):
             config["LayerName"]["softmax"]["Precision"]["result"],
             "fixed<8,4,RND,SAT>",
         )
+
+    def test_common_precision_preserves_convolution_and_pooling_accumulators(self) -> None:
+        class QConv2DBatchnorm:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        class MaxPooling2D:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        config = {
+            "Model": {
+                "IOType": "io_stream",
+                "InputType": "float",
+                "OutputType": "float",
+            },
+            "LayerName": {
+                "conv1_bn": {
+                    "Precision": {"accum": "conv-auto", "result": "conv-result"}
+                },
+                "conv1_bn_linear": {"Precision": {"accum": "linear-auto"}},
+                "pool1": {
+                    "Precision": {"accum": "pool-auto", "result": "pool-result"}
+                },
+                "ordinary_dense": {
+                    "Precision": {
+                        "accum": "ordinary-auto",
+                        "result": "ordinary-result",
+                    }
+                },
+                "output_dense": {
+                    "Precision": {"accum": "output-auto", "result": "output-result"}
+                },
+                "softmax": {
+                    "Precision": {
+                        "accum": "softmax-auto",
+                        "result": "softmax-result",
+                    }
+                },
+            },
+        }
+        model = SimpleNamespace(
+            name="fashion_dense_8_bit",
+            layers=[
+                QConv2DBatchnorm("conv1_bn"),
+                MaxPooling2D("pool1"),
+                SimpleNamespace(name="ordinary_dense"),
+                SimpleNamespace(name="output_dense"),
+                SimpleNamespace(name="softmax"),
+            ],
+        )
+
+        hls4ml_build.configure_common(config, model)
+
+        precision = {
+            name: value["Precision"] for name, value in config["LayerName"].items()
+        }
+        self.assertEqual(precision["conv1_bn"]["accum"], "conv-auto")
+        self.assertEqual(precision["conv1_bn_linear"]["accum"], "linear-auto")
+        self.assertEqual(precision["pool1"]["accum"], "pool-auto")
+        self.assertEqual(precision["output_dense"]["accum"], "output-auto")
+        self.assertEqual(precision["softmax"]["accum"], "softmax-auto")
+        self.assertEqual(config["LayerName"]["softmax"]["TableSize"], 16384)
+        self.assertEqual(precision["softmax"]["result"], "fixed<8,4,RND,SAT>")
+        self.assertEqual(precision["ordinary_dense"]["accum"], "fixed<8,4>")
+        self.assertEqual(precision["conv1_bn"]["result"], "conv-result")
+        self.assertEqual(precision["pool1"]["result"], "pool-result")
+        self.assertEqual(precision["ordinary_dense"]["result"], "ordinary-result")
+        self.assertEqual(
+            config["Model"],
+            {
+                "IOType": "io_stream",
+                "InputType": "float",
+                "OutputType": "float",
+                "ReuseFactor": 1,
+                "Strategy": "Latency",
+            },
+        )
+
+    def test_common_precision_discovers_all_convolution_and_pooling_names(self) -> None:
+        class QConv2DBatchnorm:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        class MaxPooling2D:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        preserved = {
+            "conv1_bn",
+            "conv1_bn_linear",
+            "pool1",
+            "conv2_bn",
+            "conv2_bn_linear",
+            "pool2",
+            "output_dense",
+            "output_dense_linear",
+            "softmax",
+        }
+        config = {
+            "Model": {},
+            "LayerName": {
+                name: {"Precision": {"accum": f"{name}-auto"}}
+                for name in preserved | {"ordinary"}
+            },
+        }
+        model = SimpleNamespace(
+            name="fashion_cnn_8_bit_b",
+            layers=[
+                QConv2DBatchnorm("conv1_bn"),
+                MaxPooling2D("pool1"),
+                QConv2DBatchnorm("conv2_bn"),
+                MaxPooling2D("pool2"),
+                SimpleNamespace(name="ordinary"),
+                SimpleNamespace(name="output_dense"),
+                SimpleNamespace(name="softmax"),
+            ],
+        )
+
+        hls4ml_build.configure_common(config, model)
+
+        for name in preserved:
+            self.assertEqual(config["LayerName"][name]["Precision"]["accum"], f"{name}-auto")
+        self.assertEqual(config["LayerName"]["ordinary"]["Precision"]["accum"], "fixed<20,8>")
 
     def test_common_precision_handles_only_generated_output_layer_names_present(self) -> None:
         config = {

@@ -36,11 +36,14 @@ def configure_common(config: dict, model) -> None:
     )
     accum_precision = "fixed<8,4>" if model.name.endswith("_8_bit") else "fixed<20,8>"
     output_layer_name = model.layers[-1].name
-    inferred_accum_layers = {
-        layer_name
-        for layer_name in ("output_dense", "output_dense_linear", "softmax")
-        if layer_name in config["LayerName"]
-    }
+    inferred_accum_layers = {"output_dense", "output_dense_linear", "softmax"}
+    for layer in model.layers:
+        if layer.__class__.__name__ in {"QConv2DBatchnorm", "MaxPooling2D"}:
+            inferred_accum_layers.add(layer.name)
+            inferred_accum_layers.add(f"{layer.name}_linear")
+    inferred_accum_layers.intersection_update(config["LayerName"])
+    if "softmax" in config["LayerName"]:
+        config["LayerName"]["softmax"]["TableSize"] = 16384
     if (
         output_layer_name in config["LayerName"]
         and "Precision" in config["LayerName"][output_layer_name]
