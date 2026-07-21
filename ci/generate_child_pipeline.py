@@ -5,6 +5,7 @@ Generate staged per-model builds followed by comparison, HIL, and results.
 
 from pathlib import Path
 import re
+import shlex
 
 VITIS_IMAGE = "$VITIS_IMAGE"
 STAGE1_CMD = (
@@ -50,6 +51,10 @@ def main() -> None:
         all_build_jobs.append(build_job)
         model_filename = Path(model_path).name
         project_dir = f"hls4ml_project_{model_stub}_unified"
+        run_dir = f"results/{model_stub}"
+        model_copy = f"{run_dir}/{model_filename}"
+        input_path = f"../../models/X_test_{model_stub}.npy"
+        labels_path = f"../../models/labels_test_{model_stub}.npy"
 
         lines.append(f"{stage1_job}:")
         lines.append("  stage: stage1")
@@ -65,9 +70,11 @@ def main() -> None:
         lines.append("    - source /opt/conda/etc/profile.d/conda.sh")
         lines.append("    - mkdir -p ci_artifacts")
         lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
-        lines.append(f"    - run_dir=\"results/{model_stub}\"")
+        lines.append(f"    - run_dir={shlex.quote(run_dir)}")
         lines.append(f"    - mkdir -p \"$run_dir\"")
-        lines.append(f"    - cp \"{model_path}\" \"$run_dir/{model_filename}\"")
+        lines.append(
+            f"    - cp {shlex.quote(model_path)} {shlex.quote(model_copy)}"
+        )
         lines.append("    - cd \"$run_dir\"")
         lines.append("    - conda activate hls4ml-base")
         lines.append(
@@ -77,20 +84,32 @@ def main() -> None:
             "    - ': \"${CSIM_RTOL:?CSIM_RTOL is required; set it for this pipeline run}\"'"
         )
         lines.append(
-            f"    - python3 ../../ci/model_metadata.py --model {model_filename} "
-            f"--output model_info.json --inputs ../../models/X_test_{model_stub}.npy "
-            f"--labels ../../models/labels_test_{model_stub}.npy"
+            "    - python3 ../../ci/model_metadata.py "
+            f"--model {shlex.quote(model_filename)} --output model_info.json "
+            f"--inputs {shlex.quote(input_path)} --labels {shlex.quote(labels_path)}"
         )
         lines.append(
-            f"    - {STAGE1_CMD} --model {model_filename} "
-            f"--inputs ../../models/X_test_{model_stub}.npy"
+            f"    - {STAGE1_CMD} --model {shlex.quote(model_filename)} "
+            f"--inputs {shlex.quote(input_path)}"
+        )
+        lines.append(f"    - project_dir={shlex.quote(project_dir)}")
+        lines.append('    - test -d "$project_dir"')
+        lines.append(
+            "    - find \"$project_dir\" -type d -path "
+            "'*/vitis_unified_project/hls/csim' -prune -exec rm -rf -- {} +"
+        )
+        lines.append(
+            "    - find \"$project_dir\" -type f "
+            "\\( -name '*.log' -o -name '*.jou' \\) -delete"
+        )
+        lines.append(
+            "    - find \"$project_dir\" -type d -name tmp.cache "
+            "-prune -exec rm -rf -- {} +"
         )
         lines.append("  artifacts:")
         lines.append("    when: always")
         lines.append("    expire_in: 2 days")
         lines.append("    paths:")
-        lines.append("      - ci_artifacts/base_env.tar.gz")
-        lines.append(f"      - results/{model_stub}/{model_filename}")
         lines.append(f"      - results/{model_stub}/model_info.json")
         lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config.cfg")
         lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config_csim.cfg")
@@ -126,13 +145,16 @@ def main() -> None:
         lines.append("    - ${HLS4ML_RUNNER_TAG}")
         lines.append("  allow_failure: true")
         lines.append("  needs:")
+        lines.append("    - pipeline: $PARENT_PIPELINE_ID")
+        lines.append("      job: check")
+        lines.append("      artifacts: true")
         lines.append(f"    - job: {stage1_job}")
         lines.append("      artifacts: true")
         lines.append("  script:")
         lines.append("    - set -euo pipefail")
         lines.append("    - source /opt/conda/etc/profile.d/conda.sh")
         lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
-        lines.append(f"    - cd \"results/{model_stub}\"")
+        lines.append(f"    - cd {shlex.quote(run_dir)}")
         lines.append("    - conda activate hls4ml-base")
         lines.append(f"    - {CONTINUE_CMD}")
         lines.append("  artifacts:")

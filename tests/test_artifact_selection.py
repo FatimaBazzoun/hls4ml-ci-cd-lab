@@ -32,6 +32,8 @@ class ArtifactSelectionTests(unittest.TestCase):
                 )
             )
             paths = pipeline["stage1_demo"]["artifacts"]["paths"]
+            self.assertNotIn("ci_artifacts/base_env.tar.gz", paths)
+            self.assertNotIn("results/demo/demo.h5", paths)
             self.assertIn("results/demo/stage1_artifacts/", paths)
             self.assertIn("results/demo/model_info.json", paths)
             self.assertIn(
