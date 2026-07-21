@@ -19,6 +19,9 @@ from ci.csim_compare import compare_files, parse_tolerance
 from ci.parse_csynth_report import parse_and_preserve
 
 
+FIFO_PROFILE_SAMPLES = 5
+
+
 def configure_common(config: dict, model) -> None:
     """Apply hls4ml settings shared by all benchmark models.
 
@@ -112,6 +115,69 @@ def stage1_tolerances(args: argparse.Namespace) -> tuple[float, float]:
             "CSIM_ATOL and CSIM_RTOL for the pipeline run."
         ) from exc
     return atol, rtol
+
+
+def prepare_stage1_datasets(
+    model,
+    input_path: Path,
+    reference_path: Path,
+    fifo_input_path: Path,
+    fifo_reference_path: Path,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Prepare full validation data and the five-sample FIFO profiling subset."""
+    validation_inputs = np.load(input_path)
+    validation_predictions = np.asarray(model.predict(validation_inputs, verbose=0))
+    if validation_inputs.ndim == 0 or validation_predictions.ndim == 0:
+        raise ValueError("Stage 1 validation inputs and predictions must have a sample axis.")
+    if validation_inputs.shape[0] != validation_predictions.shape[0]:
+        raise ValueError(
+            "Stage 1 validation input and prediction sample counts do not match: "
+            f"{validation_inputs.shape[0]} != {validation_predictions.shape[0]}."
+        )
+    if validation_inputs.shape[0] < FIFO_PROFILE_SAMPLES:
+        raise ValueError(
+            f"Stage 1 requires at least {FIFO_PROFILE_SAMPLES} validation samples "
+            "for FIFO profiling."
+        )
+
+    fifo_profile_inputs = validation_inputs[:FIFO_PROFILE_SAMPLES]
+    fifo_profile_predictions = validation_predictions[:FIFO_PROFILE_SAMPLES]
+    np.save(reference_path, validation_predictions)
+    np.save(fifo_input_path, fifo_profile_inputs)
+    np.save(fifo_reference_path, fifo_profile_predictions)
+    return (
+        validation_inputs,
+        validation_predictions,
+        fifo_profile_inputs,
+        fifo_profile_predictions,
+    )
+
+
+def use_validation_testbench_data(
+    hls_model, input_path: Path, reference_path: Path
+) -> None:
+    """Point subsequent project writes at the complete Stage 1 validation data."""
+    hls_model.config.config["InputData"] = str(input_path)
+    hls_model.config.config["OutputPredictions"] = str(reference_path)
+
+
+def validate_testbench_rows(output_dir: Path, expected_rows: int) -> None:
+    """Ensure explicit C simulation will consume the complete validation set."""
+    testbench_files = (
+        output_dir / "tb_data/tb_input_features.dat",
+        output_dir / "tb_data/tb_output_predictions.dat",
+    )
+    for path in testbench_files:
+        if not path.exists():
+            raise FileNotFoundError(f"Generated Stage 1 testbench data not found: {path}")
+        row_count = sum(
+            1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+        )
+        if row_count != expected_rows:
+            raise ValueError(
+                f"Generated Stage 1 testbench data {path} has {row_count} rows; "
+                f"expected {expected_rows}."
+            )
 
 
 def run_command(command: list[str], cwd: Path, task: str) -> None:
@@ -461,14 +527,25 @@ def main() -> int:
 
         input_path = Path(args.inputs).resolve() if args.inputs else None
         reference_path = Path("keras_reference_predictions.npy").resolve()
+        fifo_input_path = Path("fifo_profile_inputs.npy").resolve()
+        fifo_reference_path = Path("fifo_profile_predictions.npy").resolve()
         if stage1_mode:
             if input_path is None:
                 raise ValueError("--inputs is required for the Stage 1 --csim --synth flow.")
             if not input_path.exists():
                 raise FileNotFoundError(f"C-simulation input file not found: {input_path}")
-            inputs = np.load(input_path)
-            reference = loaded_model.predict(inputs, verbose=0)
-            np.save(reference_path, reference)
+            (
+                validation_inputs,
+                validation_predictions,
+                fifo_profile_inputs,
+                fifo_profile_predictions,
+            ) = prepare_stage1_datasets(
+                loaded_model,
+                input_path,
+                reference_path,
+                fifo_input_path,
+                fifo_reference_path,
+            )
 
         print("[2/4] Generating HLS4ML config...")
         config = config_from_keras_model(loaded_model, granularity="name")
@@ -494,10 +571,14 @@ def main() -> int:
             output_type="float",
             xpfmPath=args.xpfm_path,
             axi_mode=args.axi_mode,
-            input_data_tb=str(input_path) if stage1_mode else None,
-            output_data_tb=str(reference_path) if stage1_mode else None,
+            input_data_tb=str(fifo_input_path) if stage1_mode else None,
+            output_data_tb=str(fifo_reference_path) if stage1_mode else None,
         )
+        if stage1_mode:
+            use_validation_testbench_data(hls_model, input_path, reference_path)
         hls_model.compile()
+        if stage1_mode:
+            validate_testbench_rows(output_dir, validation_inputs.shape[0])
         print("Project files generated\n")
 
         writer = hls_model.config.backend.writer

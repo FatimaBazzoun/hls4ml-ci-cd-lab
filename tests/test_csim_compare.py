@@ -14,6 +14,342 @@ from ci.csim_compare import compare_files, compare_outputs, parse_tolerance
 
 
 class CsimComparisonTests(unittest.TestCase):
+    def test_writer_restores_full_validation_content_before_csim(self) -> None:
+        class FaithfulWriterModel:
+            def __init__(self, output_dir: Path, input_data: Path, predictions: Path):
+                self.output_dir = output_dir
+                self.config = SimpleNamespace(
+                    config={
+                        "InputData": str(input_data),
+                        "OutputPredictions": str(predictions),
+                    }
+                )
+
+            def write(self) -> None:
+                tb_data = self.output_dir / "tb_data"
+                tb_data.mkdir(parents=True, exist_ok=True)
+                for key, filename in (
+                    ("InputData", "tb_input_features.dat"),
+                    ("OutputPredictions", "tb_output_predictions.dat"),
+                ):
+                    values = np.load(self.config.config[key])
+                    values = values.reshape(values.shape[0], -1)
+                    np.savetxt(tb_data / filename, values, fmt="%.18g")
+
+            def compile(self) -> None:
+                self.write()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output_dir = root / "hls4ml_project"
+            full_input_path = root / "validation_inputs.npy"
+            full_prediction_path = root / "validation_predictions.npy"
+            fifo_input_path = root / "fifo_profile_inputs.npy"
+            fifo_prediction_path = root / "fifo_profile_predictions.npy"
+
+            validation_inputs = np.arange(1000 * 4, dtype=np.float32).reshape(
+                1000, 2, 2
+            )
+            validation_predictions = (
+                np.arange(1000 * 10, dtype=np.float32).reshape(1000, 10) / 16.0
+            )
+            np.save(full_input_path, validation_inputs)
+            np.save(full_prediction_path, validation_predictions)
+            np.save(fifo_input_path, validation_inputs[:5])
+            np.save(fifo_prediction_path, validation_predictions[:5])
+
+            hls_model = FaithfulWriterModel(
+                output_dir, fifo_input_path, fifo_prediction_path
+            )
+            hls4ml_build.use_validation_testbench_data(
+                hls_model, full_input_path, full_prediction_path
+            )
+            hls_model.compile()
+            hls4ml_build.validate_testbench_rows(output_dir, 1000)
+
+            generated_inputs = np.loadtxt(
+                output_dir / "tb_data/tb_input_features.dat", ndmin=2
+            )
+            generated_predictions = np.loadtxt(
+                output_dir / "tb_data/tb_output_predictions.dat", ndmin=2
+            )
+            expected_inputs = validation_inputs.reshape(1000, 4)
+            expected_predictions = validation_predictions.reshape(1000, 10)
+
+            self.assertEqual(generated_inputs.shape, (1000, 4))
+            self.assertEqual(generated_predictions.shape, (1000, 10))
+            np.testing.assert_allclose(generated_inputs[0], expected_inputs[0])
+            np.testing.assert_allclose(generated_inputs[-1], expected_inputs[-1])
+            np.testing.assert_allclose(
+                generated_predictions[0], expected_predictions[0]
+            )
+            np.testing.assert_allclose(
+                generated_predictions[-1], expected_predictions[-1]
+            )
+            self.assertFalse(
+                np.array_equal(generated_inputs[-1], expected_inputs[4])
+            )
+            self.assertFalse(
+                np.array_equal(generated_predictions[-1], expected_predictions[4])
+            )
+
+    def test_main_passes_fifo_files_to_conversion_then_restores_validation(self) -> None:
+        class FakeKerasModel:
+            name = "model"
+            layers = []
+
+            def predict(self, inputs, verbose=0):
+                return np.arange(inputs.shape[0] * 10, dtype=np.float32).reshape(
+                    inputs.shape[0], 10
+                )
+
+        class FakeWriter:
+            def __init__(self, output_dir: Path):
+                self.output_dir = output_dir
+
+            def get_vitis_hls_dir(self, model):
+                return str(self.output_dir / "vitis_workspace/model_project")
+
+            def get_vitis_unified_working_directory(self, model):
+                return str(self.output_dir / "vitis_workspace")
+
+        class FakeHlsModel:
+            def __init__(self, output_dir: Path, input_data: str, predictions: str):
+                self.output_dir = output_dir
+                self.writer = FakeWriter(output_dir)
+                self.config = SimpleNamespace(
+                    config={
+                        "InputData": input_data,
+                        "OutputPredictions": predictions,
+                    },
+                    backend=SimpleNamespace(
+                        writer=self.writer,
+                        prepare_sim_config_file=lambda *args: None,
+                    ),
+                )
+
+            def compile(self) -> None:
+                tb_data = self.output_dir / "tb_data"
+                tb_data.mkdir(parents=True, exist_ok=True)
+                for key, filename in (
+                    ("InputData", "tb_input_features.dat"),
+                    ("OutputPredictions", "tb_output_predictions.dat"),
+                ):
+                    values = np.load(self.config.config[key])
+                    values = values.reshape(values.shape[0], -1)
+                    np.savetxt(tb_data / filename, values)
+                workspace = self.output_dir / "vitis_workspace/model_project"
+                workspace.mkdir(parents=True, exist_ok=True)
+                for config_name in (
+                    "hls_kernel_config.cfg",
+                    "hls_kernel_config_csim.cfg",
+                    "hls_kernel_config_cosim.cfg",
+                ):
+                    (self.output_dir / config_name).write_text(
+                        "syn.top=model_project_axi_stream\n", encoding="utf-8"
+                    )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run_dir = root / "results/model"
+            run_dir.mkdir(parents=True)
+            input_path = root / "models/X_test_model.npy"
+            input_path.parent.mkdir()
+            np.save(input_path, np.arange(1000 * 4).reshape(1000, 4))
+            (run_dir / "model.h5").write_bytes(b"model")
+            report = run_dir / "source_csynth.xml"
+            report.write_text("<profile/>\n", encoding="utf-8")
+            conversion_kwargs = {}
+            converted_model = None
+
+            def fake_convert(*args, **kwargs):
+                nonlocal converted_model
+                conversion_kwargs.update(kwargs)
+                converted_model = FakeHlsModel(
+                    Path(kwargs["output_dir"]),
+                    kwargs["input_data_tb"],
+                    kwargs["output_data_tb"],
+                )
+                return converted_model
+
+            previous = Path.cwd()
+            try:
+                import os
+
+                os.chdir(run_dir)
+                argv = [
+                    "hls4ml_build.py",
+                    "--model",
+                    "model.h5",
+                    "--inputs",
+                    str(input_path),
+                    "--csim",
+                    "--synth",
+                    "--csim-atol",
+                    "0.125",
+                    "--csim-rtol",
+                    "0.0",
+                ]
+                with mock.patch("sys.argv", argv), mock.patch.object(
+                    hls4ml_build, "load_qmodel", return_value=FakeKerasModel()
+                ), mock.patch.object(
+                    hls4ml_build, "config_from_keras_model", return_value={"Model": {}, "LayerName": {}}
+                ), mock.patch.object(
+                    hls4ml_build, "configure_common"
+                ), mock.patch.object(
+                    hls4ml_build.hls4ml.model.optimizer, "get_optimizer"
+                ), mock.patch.object(
+                    hls4ml_build.hls4ml.converters,
+                    "convert_from_keras_model",
+                    side_effect=fake_convert,
+                ), mock.patch.object(
+                    hls4ml_build, "require_tool"
+                ), mock.patch.object(
+                    hls4ml_build, "run_command"
+                ), mock.patch.object(
+                    hls4ml_build, "compare_files"
+                ), mock.patch.object(
+                    hls4ml_build,
+                    "parse_and_preserve",
+                    return_value={"source_report": str(report)},
+                ):
+                    self.assertEqual(hls4ml_build.main(), 0)
+            finally:
+                os.chdir(previous)
+
+            self.assertEqual(
+                Path(conversion_kwargs["input_data_tb"]).name,
+                "fifo_profile_inputs.npy",
+            )
+            self.assertEqual(
+                Path(conversion_kwargs["output_data_tb"]).name,
+                "fifo_profile_predictions.npy",
+            )
+            self.assertEqual(np.load(conversion_kwargs["input_data_tb"]).shape[0], 5)
+            self.assertEqual(
+                np.load(conversion_kwargs["output_data_tb"]).shape[0], 5
+            )
+            self.assertEqual(converted_model.config.config["InputData"], str(input_path.resolve()))
+            self.assertEqual(
+                Path(converted_model.config.config["OutputPredictions"]).name,
+                "keras_reference_predictions.npy",
+            )
+
+    def test_fifo_profile_uses_first_five_of_full_validation_data(self) -> None:
+        class FakeModel:
+            def predict(self, inputs, verbose=0):
+                self.inputs = inputs.copy()
+                return np.arange(inputs.shape[0] * 10, dtype=np.float32).reshape(
+                    inputs.shape[0], 10
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            input_path = root / "validation_inputs.npy"
+            reference_path = root / "validation_predictions.npy"
+            fifo_input_path = root / "fifo_profile_inputs.npy"
+            fifo_reference_path = root / "fifo_profile_predictions.npy"
+            inputs = np.arange(1000 * 4, dtype=np.float32).reshape(1000, 4)
+            np.save(input_path, inputs)
+            model = FakeModel()
+
+            (
+                validation_inputs,
+                validation_predictions,
+                fifo_profile_inputs,
+                fifo_profile_predictions,
+            ) = hls4ml_build.prepare_stage1_datasets(
+                model,
+                input_path,
+                reference_path,
+                fifo_input_path,
+                fifo_reference_path,
+            )
+
+            self.assertEqual(validation_inputs.shape, (1000, 4))
+            self.assertEqual(validation_predictions.shape, (1000, 10))
+            self.assertEqual(fifo_profile_inputs.shape, (5, 4))
+            self.assertEqual(fifo_profile_predictions.shape, (5, 10))
+            np.testing.assert_array_equal(fifo_profile_inputs, validation_inputs[:5])
+            np.testing.assert_array_equal(
+                fifo_profile_predictions, validation_predictions[:5]
+            )
+            np.testing.assert_array_equal(np.load(fifo_input_path), validation_inputs[:5])
+            np.testing.assert_array_equal(
+                np.load(fifo_reference_path), validation_predictions[:5]
+            )
+            np.testing.assert_array_equal(np.load(reference_path), validation_predictions)
+
+    def test_full_validation_data_replaces_fifo_profile_before_compile(self) -> None:
+        source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
+        convert_position = source.index("hls4ml.converters.convert_from_keras_model(")
+        fifo_input_position = source.index("input_data_tb=str(fifo_input_path)")
+        restore_position = source.index("use_validation_testbench_data(", convert_position)
+        compile_position = source.index("hls_model.compile()", restore_position)
+        validate_position = source.index("validate_testbench_rows(", compile_position)
+        csim_position = source.index('print("STAGE1_CSIM_START")', validate_position)
+        self.assertLess(convert_position, fifo_input_position)
+        self.assertLess(fifo_input_position, restore_position)
+        self.assertLess(restore_position, compile_position)
+        self.assertLess(compile_position, validate_position)
+        self.assertLess(validate_position, csim_position)
+
+        config = SimpleNamespace(config={"InputData": "fifo", "OutputPredictions": "fifo"})
+        hls_model = SimpleNamespace(config=config)
+        hls4ml_build.use_validation_testbench_data(
+            hls_model, Path("validation.npy"), Path("reference.npy")
+        )
+        self.assertEqual(config.config["InputData"], "validation.npy")
+        self.assertEqual(config.config["OutputPredictions"], "reference.npy")
+
+    def test_explicit_csim_testbench_requires_all_1000_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            tb_data = output_dir / "tb_data"
+            tb_data.mkdir()
+            full_rows = "\n".join("1 2" for _ in range(1000)) + "\n"
+            (tb_data / "tb_input_features.dat").write_text(
+                full_rows, encoding="utf-8"
+            )
+            (tb_data / "tb_output_predictions.dat").write_text(
+                full_rows, encoding="utf-8"
+            )
+            hls4ml_build.validate_testbench_rows(output_dir, 1000)
+
+            (tb_data / "tb_input_features.dat").write_text(
+                "\n".join("1 2" for _ in range(5)) + "\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "has 5 rows; expected 1000"):
+                hls4ml_build.validate_testbench_rows(output_dir, 1000)
+
+    def test_full_numerical_comparison_still_covers_1000_by_10(self) -> None:
+        reference = np.arange(10000, dtype=np.float64).reshape(1000, 10)
+        result = compare_outputs(
+            "fashion_dense_8_bit",
+            reference,
+            reference.copy(),
+            atol=0.125,
+            rtol=0.0,
+        )
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["samples"], 1000)
+        self.assertEqual(result["outputs_compared"], 10000)
+
+    def test_fifo_flow_and_explicit_vitis_operations_are_unchanged(self) -> None:
+        source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
+        self.assertIn('fifo_flow = "vitisunified:fifo_depth_optimization"', source)
+        self.assertIn("profiling_fifo_depth=100_000", source)
+        self.assertIn('"{ENABLE_FIFO_SIZING}", "false"', source)
+        self.assertNotIn('"{ENABLE_FIFO_SIZING}", "true"', source)
+        self.assertIn(
+            '"vitis-run",\n                    "--mode",\n                    "hls",\n                    "--csim"',
+            source,
+        )
+        self.assertIn(
+            '"v++",\n                    "-c",\n                    "--mode",\n                    "hls"',
+            source,
+        )
+
     def test_generated_softmax_tables_and_inferred_accumulators(self) -> None:
         import hls4ml
         from qkeras.utils import load_qmodel
