@@ -14,6 +14,144 @@ from ci.csim_compare import compare_files, compare_outputs, parse_tolerance
 
 
 class CsimComparisonTests(unittest.TestCase):
+    @staticmethod
+    def write_testbench_data(
+        output_dir: Path, inputs: np.ndarray, predictions: np.ndarray
+    ) -> None:
+        tb_data = output_dir / "tb_data"
+        tb_data.mkdir(parents=True, exist_ok=True)
+        for filename, values in (
+            ("tb_input_features.dat", inputs),
+            ("tb_output_predictions.dat", predictions),
+        ):
+            flattened = np.asarray(values).reshape(values.shape[0], -1)
+            rows = [
+                " ".join(str(value) for value in row) + "\n" for row in flattened
+            ]
+            (tb_data / filename).write_text("".join(rows), encoding="utf-8")
+
+    def test_float32_writer_round_trip_uses_writer_normalized_values(self) -> None:
+        inputs = np.array([[0.1, 1.25], [2.5, 3.75]], dtype=np.float32)
+        predictions = np.array(
+            [[0.12345679, 0.2], [0.9876543, 0.3]], dtype=np.float32
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            self.write_testbench_data(output_dir, inputs, predictions)
+            parsed = np.loadtxt(
+                output_dir / "tb_data/tb_output_predictions.dat", ndmin=2
+            )
+
+            self.assertFalse(
+                np.allclose(parsed, predictions, rtol=0, atol=0),
+                "the regression values must demonstrate the old exact comparison failure",
+            )
+            hls4ml_build.validate_testbench_data(
+                output_dir,
+                2,
+                expected_inputs=inputs,
+                expected_predictions=predictions,
+                workload="Stage 1 csim",
+            )
+            np.testing.assert_array_equal(
+                parsed,
+                hls4ml_build.writer_normalized_testbench_data(predictions),
+            )
+
+    def test_writer_normalization_still_rejects_changed_value(self) -> None:
+        inputs = np.array([[0.1], [0.2]], dtype=np.float32)
+        predictions = np.array([[0.3], [0.4]], dtype=np.float32)
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            changed = predictions.copy()
+            changed[-1, 0] = np.float32(0.5)
+            self.write_testbench_data(output_dir, inputs, changed)
+
+            with self.assertRaisesRegex(ValueError, "intended first and last samples"):
+                hls4ml_build.validate_testbench_data(
+                    output_dir,
+                    2,
+                    expected_inputs=inputs,
+                    expected_predictions=predictions,
+                    workload="Stage 1 csim",
+                )
+
+    def test_stale_profile_prediction_at_full_validation_end_fails(self) -> None:
+        inputs = np.arange(2000, dtype=np.float32).reshape(1000, 2)
+        predictions = np.arange(10000, dtype=np.float32).reshape(1000, 10) / 10
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            stale = predictions.copy()
+            stale[-1] = predictions[4]
+            self.write_testbench_data(output_dir, inputs, stale)
+
+            with self.assertRaisesRegex(ValueError, "intended first and last samples"):
+                hls4ml_build.validate_testbench_data(
+                    output_dir,
+                    1000,
+                    expected_inputs=inputs,
+                    expected_predictions=predictions,
+                    workload="Stage 1 csim",
+                )
+
+    def test_reordered_first_or_last_rows_fail(self) -> None:
+        inputs = np.arange(8, dtype=np.float32).reshape(4, 2)
+        predictions = np.arange(12, dtype=np.float32).reshape(4, 3)
+        for reorder in (np.array([1, 0, 2, 3]), np.array([0, 1, 3, 2])):
+            with (
+                self.subTest(reorder=reorder),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                output_dir = Path(directory)
+                self.write_testbench_data(
+                    output_dir, inputs[reorder], predictions[reorder]
+                )
+                with self.assertRaisesRegex(
+                    ValueError, "intended first and last samples"
+                ):
+                    hls4ml_build.validate_testbench_data(
+                        output_dir,
+                        4,
+                        expected_inputs=inputs,
+                        expected_predictions=predictions,
+                        workload="Stage 1 csim",
+                    )
+
+    def test_wrong_testbench_row_and_column_counts_fail(self) -> None:
+        inputs = np.arange(8).reshape(4, 2)
+        predictions = np.arange(12).reshape(4, 3)
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            self.write_testbench_data(output_dir, inputs[:3], predictions[:3])
+            with self.assertRaisesRegex(ValueError, "has 3 rows; expected 4"):
+                hls4ml_build.validate_testbench_data(
+                    output_dir, 4, expected_inputs=inputs, workload="Stage 1 csim"
+                )
+
+            self.write_testbench_data(output_dir, inputs[:, :1], predictions)
+            with self.assertRaisesRegex(ValueError, "has 1 columns; expected 2"):
+                hls4ml_build.validate_testbench_data(
+                    output_dir,
+                    4,
+                    expected_inputs=inputs,
+                    expected_predictions=predictions,
+                    workload="Stage 1 csim",
+                )
+
+    def test_integer_and_exact_float_testbench_values_pass(self) -> None:
+        inputs = np.arange(8, dtype=np.int32).reshape(4, 2)
+        predictions = np.arange(12, dtype=np.float32).reshape(4, 3) / 4
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            self.write_testbench_data(output_dir, inputs, predictions)
+            hls4ml_build.validate_testbench_data(
+                output_dir,
+                4,
+                expected_inputs=inputs,
+                expected_predictions=predictions,
+                workload="Stage 1 csim",
+            )
+
     def test_writer_restores_full_validation_content_before_csim(self) -> None:
         class FaithfulWriterModel:
             def __init__(self, output_dir: Path, input_data: Path, predictions: Path):

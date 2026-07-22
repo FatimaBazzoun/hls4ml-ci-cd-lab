@@ -171,6 +171,16 @@ def load_testbench_data(path: Path) -> np.ndarray:
         raise ValueError(f"Generated testbench data is not numeric: {path}") from exc
 
 
+def writer_normalized_testbench_data(expected: np.ndarray) -> np.ndarray:
+    """Reproduce hls4ml's ``str(value)`` testbench text round trip."""
+    flattened = np.asarray(expected).reshape(expected.shape[0], -1)
+    return np.fromiter(
+        (float(str(value)) for value in flattened.flat),
+        dtype=np.float64,
+        count=flattened.size,
+    ).reshape(flattened.shape)
+
+
 def validate_testbench_data(
     output_dir: Path,
     expected_rows: int,
@@ -209,7 +219,8 @@ def validate_testbench_data(
                     f"Generated {workload} testbench data {path} has "
                     f"{data.shape[1]} columns; expected {flattened.shape[1]}."
                 )
-            if not np.allclose(data[[0, -1]], flattened[[0, -1]], rtol=0, atol=0):
+            normalized = writer_normalized_testbench_data(expected)
+            if not np.allclose(data[[0, -1]], normalized[[0, -1]], rtol=0, atol=0):
                 raise ValueError(
                     f"Generated {workload} testbench data {path} does not match "
                     "the intended first and last samples."
