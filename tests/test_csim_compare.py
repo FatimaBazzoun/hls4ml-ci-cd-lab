@@ -65,7 +65,13 @@ class CsimComparisonTests(unittest.TestCase):
                 hls_model, full_input_path, full_prediction_path
             )
             hls_model.compile()
-            hls4ml_build.validate_testbench_rows(output_dir, 1000)
+            hls4ml_build.validate_testbench_data(
+                output_dir,
+                1000,
+                expected_inputs=validation_inputs,
+                expected_predictions=validation_predictions,
+                workload="Stage 1 csim",
+            )
 
             generated_inputs = np.loadtxt(
                 output_dir / "tb_data/tb_input_features.dat", ndmin=2
@@ -234,6 +240,22 @@ class CsimComparisonTests(unittest.TestCase):
                 Path(converted_model.config.config["OutputPredictions"]).name,
                 "keras_reference_predictions.npy",
             )
+            downstream_inputs = np.loadtxt(
+                converted_model.output_dir / "tb_data/tb_input_features.dat", ndmin=2
+            )
+            downstream_predictions = np.loadtxt(
+                converted_model.output_dir / "tb_data/tb_output_predictions.dat",
+                ndmin=2,
+            )
+            self.assertEqual(downstream_inputs.shape, (5, 4))
+            self.assertEqual(downstream_predictions.shape, (5, 10))
+            np.testing.assert_array_equal(
+                downstream_inputs, np.load(input_path)[:5]
+            )
+            np.testing.assert_array_equal(
+                downstream_predictions,
+                np.load(run_dir / "keras_reference_predictions.npy")[:5],
+            )
 
     def test_fifo_profile_uses_first_five_of_full_validation_data(self) -> None:
         class FakeModel:
@@ -286,7 +308,7 @@ class CsimComparisonTests(unittest.TestCase):
         fifo_input_position = source.index("input_data_tb=str(fifo_input_path)")
         restore_position = source.index("use_validation_testbench_data(", convert_position)
         compile_position = source.index("hls_model.compile()", restore_position)
-        validate_position = source.index("validate_testbench_rows(", compile_position)
+        validate_position = source.index("validate_testbench_data(", compile_position)
         csim_position = source.index('print("STAGE1_CSIM_START")', validate_position)
         self.assertLess(convert_position, fifo_input_position)
         self.assertLess(fifo_input_position, restore_position)
@@ -314,13 +336,59 @@ class CsimComparisonTests(unittest.TestCase):
             (tb_data / "tb_output_predictions.dat").write_text(
                 full_rows, encoding="utf-8"
             )
-            hls4ml_build.validate_testbench_rows(output_dir, 1000)
+            hls4ml_build.validate_testbench_data(
+                output_dir, 1000, workload="Stage 1 csim"
+            )
 
             (tb_data / "tb_input_features.dat").write_text(
                 "\n".join("1 2" for _ in range(5)) + "\n", encoding="utf-8"
             )
             with self.assertRaisesRegex(ValueError, "has 5 rows; expected 1000"):
-                hls4ml_build.validate_testbench_rows(output_dir, 1000)
+                hls4ml_build.validate_testbench_data(
+                    output_dir, 1000, workload="Stage 1 csim"
+                )
+
+    def test_downstream_replacement_preserves_hls4ml_rows_and_first_five(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            tb_data = output_dir / "tb_data"
+            tb_data.mkdir()
+            inputs = np.arange(1000 * 4, dtype=np.float32).reshape(1000, 2, 2)
+            predictions = np.arange(1000 * 10, dtype=np.float32).reshape(1000, 10)
+            input_rows = [" ".join(map(str, row)) + " \n" for row in inputs.reshape(1000, -1)]
+            prediction_rows = [" ".join(map(str, row)) + " \n" for row in predictions]
+            (tb_data / "tb_input_features.dat").write_text(
+                "".join(input_rows), encoding="utf-8"
+            )
+            (tb_data / "tb_output_predictions.dat").write_text(
+                "".join(prediction_rows), encoding="utf-8"
+            )
+
+            hls4ml_build.replace_with_downstream_testbench(
+                output_dir, inputs, predictions
+            )
+
+            self.assertEqual(
+                (tb_data / "tb_input_features.dat").read_text(encoding="utf-8"),
+                "".join(input_rows[:5]),
+            )
+            self.assertEqual(
+                (tb_data / "tb_output_predictions.dat").read_text(encoding="utf-8"),
+                "".join(prediction_rows[:5]),
+            )
+
+    def test_downstream_replacement_is_after_comparison_and_csynth(self) -> None:
+        source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
+        main_source = source[source.index("def main()") :]
+        replacement = main_source.index("replace_with_downstream_testbench(")
+        for marker in (
+            'print("STAGE1_CSIM_COMPLETE")',
+            'print("STAGE1_COMPARISON_COMPLETE")',
+            'print("STAGE1_CSYNTH_COMPLETE")',
+            "parse_and_preserve(",
+            "write_build_metadata(",
+        ):
+            self.assertLess(main_source.index(marker), replacement)
 
     def test_full_numerical_comparison_still_covers_1000_by_10(self) -> None:
         reference = np.arange(10000, dtype=np.float64).reshape(1000, 10)

@@ -33,6 +33,11 @@ class VitisContinuationTests(unittest.TestCase):
 
         (output / "firmware/demo.cpp").write_text("// source\n", encoding="utf-8")
         (output / "myproject_test.cpp").write_text("// test\n", encoding="utf-8")
+        for name in ("tb_input_features.dat", "tb_output_predictions.dat"):
+            (output / "tb_data" / name).write_text(
+                "".join(f"{index} {index + 1}\n" for index in range(5)),
+                encoding="utf-8",
+            )
         report = hls_exec / f"{top}_csynth.xml"
         report.write_text("<profile/>\n", encoding="utf-8")
         config = "\n".join(
@@ -117,6 +122,29 @@ class VitisContinuationTests(unittest.TestCase):
                     encoding="utf-8"
                 ),
             )
+
+    def test_full_stage1_testbench_cannot_reach_rtl_cosim(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, _, _ = self.make_project(root)
+            for name in ("tb_input_features.dat", "tb_output_predictions.dat"):
+                (output / "tb_data" / name).write_text(
+                    "".join(f"{index} {index + 1}\n" for index in range(1000)),
+                    encoding="utf-8",
+                )
+            calls = []
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(hls4ml_build, "require_tool"), mock.patch.object(
+                    hls4ml_build, "run_command", side_effect=lambda *args: calls.append(args)
+                ):
+                    with self.assertRaisesRegex(ValueError, "has 1000 rows; expected 5"):
+                        hls4ml_build.continue_after_synth()
+            finally:
+                os.chdir(previous)
+
+            self.assertEqual(calls, [])
 
     def test_missing_workspace_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

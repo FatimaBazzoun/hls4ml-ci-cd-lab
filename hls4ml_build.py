@@ -161,23 +161,100 @@ def use_validation_testbench_data(
     hls_model.config.config["OutputPredictions"] = str(reference_path)
 
 
-def validate_testbench_rows(output_dir: Path, expected_rows: int) -> None:
-    """Ensure explicit C simulation will consume the complete validation set."""
-    testbench_files = (
-        output_dir / "tb_data/tb_input_features.dat",
-        output_dir / "tb_data/tb_output_predictions.dat",
+def load_testbench_data(path: Path) -> np.ndarray:
+    """Load an hls4ml testbench file as a two-dimensional numeric array."""
+    if not path.exists():
+        raise FileNotFoundError(f"Generated testbench data not found: {path}")
+    try:
+        return np.loadtxt(path, ndmin=2)
+    except ValueError as exc:
+        raise ValueError(f"Generated testbench data is not numeric: {path}") from exc
+
+
+def validate_testbench_data(
+    output_dir: Path,
+    expected_rows: int,
+    *,
+    expected_inputs: np.ndarray | None = None,
+    expected_predictions: np.ndarray | None = None,
+    workload: str,
+) -> None:
+    """Fail fast unless generated input and prediction data match a workload."""
+    expected_arrays = (
+        (
+            output_dir / "tb_data/tb_input_features.dat",
+            expected_inputs,
+        ),
+        (
+            output_dir / "tb_data/tb_output_predictions.dat",
+            expected_predictions,
+        ),
     )
-    for path in testbench_files:
+    loaded: list[np.ndarray] = []
+    for path, expected in expected_arrays:
         if not path.exists():
-            raise FileNotFoundError(f"Generated Stage 1 testbench data not found: {path}")
-        row_count = sum(
-            1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
-        )
+            raise FileNotFoundError(f"Generated {workload} testbench data not found: {path}")
+        data = load_testbench_data(path)
+        loaded.append(data)
+        row_count = data.shape[0]
         if row_count != expected_rows:
             raise ValueError(
-                f"Generated Stage 1 testbench data {path} has {row_count} rows; "
+                f"Generated {workload} testbench data {path} has {row_count} rows; "
                 f"expected {expected_rows}."
             )
+        if expected is not None:
+            flattened = np.asarray(expected).reshape(expected.shape[0], -1)
+            if data.shape[1] != flattened.shape[1]:
+                raise ValueError(
+                    f"Generated {workload} testbench data {path} has "
+                    f"{data.shape[1]} columns; expected {flattened.shape[1]}."
+                )
+            if not np.allclose(data[[0, -1]], flattened[[0, -1]], rtol=0, atol=0):
+                raise ValueError(
+                    f"Generated {workload} testbench data {path} does not match "
+                    "the intended first and last samples."
+                )
+    if loaded[0].shape[0] != loaded[1].shape[0]:
+        raise ValueError(
+            f"Generated {workload} input and prediction sample counts do not match: "
+            f"{loaded[0].shape[0]} != {loaded[1].shape[0]}."
+        )
+    print(
+        f"{workload.upper().replace(' ', '_')}_TESTBENCH "
+        f"input_rows={loaded[0].shape[0]} input_columns={loaded[0].shape[1]} "
+        f"prediction_rows={loaded[1].shape[0]} "
+        f"prediction_columns={loaded[1].shape[1]}"
+    )
+
+
+def replace_with_downstream_testbench(
+    output_dir: Path,
+    validation_inputs: np.ndarray,
+    validation_predictions: np.ndarray,
+) -> None:
+    """Keep the first five hls4ml-formatted rows for downstream RTL cosim."""
+    validate_testbench_data(
+        output_dir,
+        validation_inputs.shape[0],
+        expected_inputs=validation_inputs,
+        expected_predictions=validation_predictions,
+        workload="Stage 1 csim",
+    )
+    for filename in ("tb_input_features.dat", "tb_output_predictions.dat"):
+        path = output_dir / "tb_data" / filename
+        rows = [
+            line
+            for line in path.read_text(encoding="utf-8").splitlines(keepends=True)
+            if line.strip()
+        ]
+        path.write_text("".join(rows[:FIFO_PROFILE_SAMPLES]), encoding="utf-8")
+    validate_testbench_data(
+        output_dir,
+        FIFO_PROFILE_SAMPLES,
+        expected_inputs=validation_inputs[:FIFO_PROFILE_SAMPLES],
+        expected_predictions=validation_predictions[:FIFO_PROFILE_SAMPLES],
+        workload="downstream RTL cosim",
+    )
 
 
 def run_command(command: list[str], cwd: Path, task: str) -> None:
@@ -371,6 +448,11 @@ def continue_after_synth() -> int:
     hls_work_dir, _, linker_dir = validate_continuation_project(
         output_dir, project_name, top
     )
+    validate_testbench_data(
+        output_dir,
+        FIFO_PROFILE_SAMPLES,
+        workload="downstream RTL cosim",
+    )
     for config_path in (
         output_dir / "hls_kernel_config_csim.cfg",
         output_dir / "hls_kernel_config_cosim.cfg",
@@ -433,6 +515,11 @@ def continue_after_synth() -> int:
             "{ENABLE_FIFO_SIZING}", "false"
         ),
         encoding="utf-8",
+    )
+    validate_testbench_data(
+        output_dir,
+        FIFO_PROFILE_SAMPLES,
+        workload="downstream RTL cosim",
     )
     print("STAGE2_COSIM_START")
     run_command(
@@ -578,7 +665,13 @@ def main() -> int:
             use_validation_testbench_data(hls_model, input_path, reference_path)
         hls_model.compile()
         if stage1_mode:
-            validate_testbench_rows(output_dir, validation_inputs.shape[0])
+            validate_testbench_data(
+                output_dir,
+                validation_inputs.shape[0],
+                expected_inputs=validation_inputs,
+                expected_predictions=validation_predictions,
+                workload="Stage 1 csim",
+            )
         print("Project files generated\n")
 
         writer = hls_model.config.backend.writer
@@ -661,6 +754,9 @@ def main() -> int:
                 project_name=project_name,
                 top=top,
                 csynth_report=csynth_report,
+            )
+            replace_with_downstream_testbench(
+                output_dir, validation_inputs, validation_predictions
             )
         elif args.csim or args.cosim or args.synth or args.bitfile or args.export:
             print("[4/4] Running legacy HLS build...")
