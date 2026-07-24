@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
+
 import hls4ml_build
 
 
@@ -84,6 +86,95 @@ class VitisContinuationTests(unittest.TestCase):
         metadata_path = root / "stage1_artifacts/build_metadata.json"
         metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
         return output, report, metadata_path
+
+    def make_csim_handoff(self, root: Path, *, passed: bool = True) -> tuple[Path, Path]:
+        output, report, _ = self.make_project(root)
+        for name in ("tb_input_features.dat", "tb_output_predictions.dat"):
+            (output / "tb_data" / name).write_text(
+                "".join(f"{index} {index + 1}\n" for index in range(1000)),
+                encoding="utf-8",
+            )
+        indices = np.arange(1000, dtype=np.float64)
+        values = np.column_stack((indices, indices + 1))
+        np.save(root / "validation_inputs.npy", values)
+        np.save(root / "keras_reference_predictions.npy", values)
+        comparison = root / "stage1_artifacts/csim_comparison.json"
+        comparison.write_text(
+            json.dumps({"model": "demo", "passed": passed}) + "\n",
+            encoding="utf-8",
+        )
+        metadata = {
+            "model": "demo",
+            "output_dir": "/old/gitlab/job/hls4ml_project_demo_unified",
+            "workspace": "/old/gitlab/job/hls4ml_project_demo_unified/vitis_workspace",
+            "project_name": "demo_project",
+            "top": "demo_project_axi_stream",
+            "operations": ["csim"],
+            "csim_comparison": "/old/gitlab/job/stage1_artifacts/csim_comparison.json",
+            "csim_comparison_sha256": hls4ml_build.sha256_file(comparison),
+            "csim_passed": True,
+        }
+        (root / "stage1_artifacts/csim_metadata.json").write_text(
+            json.dumps(metadata), encoding="utf-8"
+        )
+        return output, report
+
+    def test_csynth_restores_project_and_runs_only_vpp(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, report = self.make_csim_handoff(root)
+            calls = []
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(hls4ml_build, "require_tool"), mock.patch.object(
+                    hls4ml_build, "run_command", side_effect=lambda *args: calls.append(args)
+                ), mock.patch.object(
+                    hls4ml_build,
+                    "parse_and_preserve",
+                    return_value={"source_report": str(report)},
+                ), mock.patch.object(hls4ml_build, "load_qmodel") as load_model:
+                    self.assertEqual(hls4ml_build.synthesize_after_csim(), 0)
+                    load_model.assert_not_called()
+            finally:
+                os.chdir(previous)
+
+            self.assertEqual([call[0][0] for call in calls], ["v++"])
+            self.assertEqual(calls[0][0][1:4], ["-c", "--mode", "hls"])
+            self.assertNotIn(
+                "/old/gitlab/job",
+                (output / "hls_kernel_config.cfg").read_text(encoding="utf-8"),
+            )
+            metadata = json.loads(
+                (root / "stage1_artifacts/build_metadata.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(metadata["operations"], ["csim", "csynth"])
+            self.assertTrue((root / "stage1_artifacts/csim_comparison.json").exists())
+            self.assertEqual(
+                np.loadtxt(output / "tb_data/tb_input_features.dat", ndmin=2).shape[0],
+                5,
+            )
+
+    def test_failed_csim_comparison_blocks_csynth_before_tools(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_csim_handoff(root, passed=False)
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(
+                    hls4ml_build, "require_tool"
+                ) as require_tool, mock.patch.object(
+                    hls4ml_build, "run_command"
+                ) as run_command:
+                    with self.assertRaisesRegex(RuntimeError, "did not pass"):
+                        hls4ml_build.synthesize_after_csim()
+                    require_tool.assert_not_called()
+                    run_command.assert_not_called()
+            finally:
+                os.chdir(previous)
 
     def test_continuation_order_and_relocation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -77,6 +77,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Continue a restored Stage 1 project with package, cosim, and implementation",
     )
+    parser.add_argument(
+        "--csynth-from-csim",
+        action="store_true",
+        help="Run C synthesis from a restored, successfully compared C-simulation project",
+    )
     parser.add_argument("--csim", action="store_true", help="Run C simulation")
     parser.add_argument("--cosim", action="store_true", help="Run RTL co-simulation")
     parser.add_argument("--synth", action="store_true", help="Run synthesis")
@@ -309,6 +314,34 @@ def write_build_metadata(
     path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
+def write_csim_metadata(
+    path: Path,
+    *,
+    model: str,
+    output_dir: Path,
+    workspace: Path,
+    project_name: str,
+    top: str,
+    comparison: Path,
+) -> None:
+    """Record the successfully compared project needed by the C-synthesis job."""
+    comparison_result = json.loads(comparison.read_text(encoding="utf-8"))
+    if comparison_result.get("passed") is not True:
+        raise ValueError("Cannot record successful CSIM metadata for a failed comparison.")
+    metadata = {
+        "model": model,
+        "output_dir": str(output_dir),
+        "workspace": str(workspace),
+        "project_name": project_name,
+        "top": top,
+        "operations": ["csim"],
+        "csim_comparison": str(comparison),
+        "csim_comparison_sha256": sha256_file(comparison),
+        "csim_passed": True,
+    }
+    path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
 def sha256_file(path: Path) -> str:
     """Return the SHA-256 checksum of a file."""
     digest = hashlib.sha256()
@@ -340,6 +373,33 @@ def load_build_metadata(path: Path) -> dict[str, object]:
         raise ValueError(
             f"Stage 1 build metadata is missing required fields: {', '.join(missing)}"
         )
+    return metadata
+
+
+def load_csim_metadata(path: Path) -> dict[str, object]:
+    """Load and validate the successful-CSIM handoff metadata."""
+    if not path.exists():
+        raise FileNotFoundError(f"CSIM metadata not found: {path}")
+    try:
+        metadata = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid CSIM metadata: {path}") from exc
+    required = {
+        "model",
+        "output_dir",
+        "workspace",
+        "project_name",
+        "top",
+        "operations",
+        "csim_comparison",
+        "csim_comparison_sha256",
+        "csim_passed",
+    }
+    missing = sorted(required - metadata.keys())
+    if missing:
+        raise ValueError(f"CSIM metadata is missing required fields: {', '.join(missing)}")
+    if metadata["operations"] != ["csim"] or metadata["csim_passed"] is not True:
+        raise ValueError("CSIM metadata does not confirm a successful CSIM-only job.")
     return metadata
 
 
@@ -431,6 +491,87 @@ def verify_report_fingerprint(
             f"WARNING: C-synthesis report timestamp changed during {operation} "
             "while its checksum remained unchanged."
         )
+
+
+def synthesize_after_csim() -> int:
+    """Restore a compared CSIM project and run only explicit C synthesis."""
+    run_dir = Path.cwd().resolve()
+    artifact_dir = run_dir / "stage1_artifacts"
+    metadata = load_csim_metadata(artifact_dir / "csim_metadata.json")
+    model = str(metadata["model"])
+    project_name = str(metadata["project_name"])
+    top = str(metadata["top"])
+    old_output_dir = Path(str(metadata["output_dir"]))
+    output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
+    workspace = output_dir / "vitis_workspace"
+    comparison = artifact_dir / "csim_comparison.json"
+
+    if sha256_file(comparison) != str(metadata["csim_comparison_sha256"]):
+        raise RuntimeError("Restored CSIM comparison does not match its metadata.")
+    comparison_result = json.loads(comparison.read_text(encoding="utf-8"))
+    if comparison_result.get("passed") is not True:
+        raise RuntimeError("Restored CSIM comparison did not pass.")
+
+    generated_files = [
+        output_dir / "hls_kernel_config.cfg",
+        output_dir / "hls_kernel_config_csim.cfg",
+        output_dir / "hls_kernel_config_cosim.cfg",
+        output_dir / f"vitis_workspace/{project_name}/vitis-comp.json",
+    ]
+    for path in generated_files:
+        relocate_text_file(path, old_output_dir, output_dir)
+
+    hls_work_dir, _, _ = validate_continuation_project(output_dir, project_name, top)
+    validate_testbench_data(output_dir, 1000, workload="Stage 1 csim")
+    require_tool("v++")
+    print("STAGE1_CSYNTH_START")
+    run_command(
+        [
+            "v++",
+            "-c",
+            "--mode",
+            "hls",
+            "--config",
+            str(output_dir / "hls_kernel_config.cfg"),
+            "--work_dir",
+            "vitis_unified_project",
+        ],
+        hls_work_dir,
+        "C synthesis",
+    )
+    print("STAGE1_CSYNTH_COMPLETE")
+    csynth_result = parse_and_preserve(
+        model=model,
+        output_dir=output_dir,
+        workspace=workspace,
+        expected_top=top,
+        artifact_dir=artifact_dir,
+        job_root=run_dir,
+    )
+    print("C-synthesis report parsed\n")
+
+    csynth_report = Path(str(csynth_result["source_report"])).resolve()
+    report_stat = csynth_report.stat()
+    print(
+        f"STAGE1_CSYNTH_REPORT path={csynth_report} "
+        f"sha256={sha256_file(csynth_report)} "
+        f"mtime_ns={report_stat.st_mtime_ns}"
+    )
+    write_build_metadata(
+        artifact_dir / "build_metadata.json",
+        model=model,
+        output_dir=output_dir,
+        workspace=workspace,
+        project_name=project_name,
+        top=top,
+        csynth_report=csynth_report,
+    )
+    replace_with_downstream_testbench(
+        output_dir,
+        np.load(run_dir / "validation_inputs.npy"),
+        np.load(run_dir / "keras_reference_predictions.npy"),
+    )
+    return 0
 
 
 def continue_after_synth() -> int:
@@ -562,7 +703,7 @@ def main() -> int:
     """Convert and optionally build one model with the Vitis Unified backend."""
     args = parse_args()
 
-    if args.continue_after_synth:
+    if args.continue_after_synth or args.csynth_from_csim:
         if any(
             (
                 args.model,
@@ -577,10 +718,16 @@ def main() -> int:
             )
         ):
             raise SystemExit(
-                "--continue-after-synth cannot be combined with model conversion or build flags."
+                "Restore-only modes cannot be combined with model conversion or build flags."
             )
+        if args.continue_after_synth and args.csynth_from_csim:
+            raise SystemExit("Select only one restore-only mode.")
         try:
-            return continue_after_synth()
+            return (
+                continue_after_synth()
+                if args.continue_after_synth
+                else synthesize_after_csim()
+            )
         except Exception as exc:
             print(f"\nError: {exc}")
             import traceback
@@ -597,7 +744,7 @@ def main() -> int:
     project_name = f"{proj_stem}_project"
     output_dir = Path(f"hls4ml_project_{model_stem}_unified").resolve()
     stage1_artifacts = Path("stage1_artifacts").resolve()
-    stage1_mode = args.csim and args.synth and not (
+    stage1_mode = args.csim and not args.synth and not (
         args.cosim or args.bitfile or args.export
     )
 
@@ -629,7 +776,7 @@ def main() -> int:
         fifo_reference_path = Path("fifo_profile_predictions.npy").resolve()
         if stage1_mode:
             if input_path is None:
-                raise ValueError("--inputs is required for the Stage 1 --csim --synth flow.")
+                raise ValueError("--inputs is required for the explicit Stage 1 --csim flow.")
             if not input_path.exists():
                 raise FileNotFoundError(f"C-simulation input file not found: {input_path}")
             (
@@ -644,6 +791,7 @@ def main() -> int:
                 fifo_input_path,
                 fifo_reference_path,
             )
+            np.save("validation_inputs.npy", validation_inputs)
 
         print("[2/4] Generating HLS4ML config...")
         config = config_from_keras_model(loaded_model, granularity="name")
@@ -721,53 +869,15 @@ def main() -> int:
             print("STAGE1_COMPARISON_COMPLETE")
             print("C-simulation comparison passed\n")
 
-            require_tool("v++")
-            hls_model.config.backend.prepare_sim_config_file(hls_model, True, False)
-            print("STAGE1_CSYNTH_START")
-            run_command(
-                [
-                    "v++",
-                    "-c",
-                    "--mode",
-                    "hls",
-                    "--config",
-                    str(config_path),
-                    "--work_dir",
-                    "vitis_unified_project",
-                ],
-                hls_work_dir,
-                "C synthesis",
-            )
-            print("STAGE1_CSYNTH_COMPLETE")
-            csynth_result = parse_and_preserve(
-                model=model_stem,
-                output_dir=output_dir,
-                workspace=workspace,
-                expected_top=top,
-                artifact_dir=stage1_artifacts,
-                job_root=Path.cwd(),
-            )
-            print("C-synthesis report parsed\n")
-
             stage1_artifacts.mkdir(parents=True, exist_ok=True)
-            csynth_report = Path(str(csynth_result["source_report"])).resolve()
-            report_stat = csynth_report.stat()
-            print(
-                f"STAGE1_CSYNTH_REPORT path={csynth_report} "
-                f"sha256={sha256_file(csynth_report)} "
-                f"mtime_ns={report_stat.st_mtime_ns}"
-            )
-            write_build_metadata(
-                stage1_artifacts / "build_metadata.json",
+            write_csim_metadata(
+                stage1_artifacts / "csim_metadata.json",
                 model=model_stem,
                 output_dir=output_dir,
                 workspace=workspace,
                 project_name=project_name,
                 top=top,
-                csynth_report=csynth_report,
-            )
-            replace_with_downstream_testbench(
-                output_dir, validation_inputs, validation_predictions
+                comparison=stage1_artifacts / "csim_comparison.json",
             )
         elif args.csim or args.cosim or args.synth or args.bitfile or args.export:
             print("[4/4] Running legacy HLS build...")

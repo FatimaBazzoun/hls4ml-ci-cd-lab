@@ -31,7 +31,7 @@ class ArtifactSelectionTests(unittest.TestCase):
                     encoding="utf-8"
                 )
             )
-            paths = pipeline["stage1_demo"]["artifacts"]["paths"]
+            paths = pipeline["csynth_demo"]["artifacts"]["paths"]
             self.assertNotIn("ci_artifacts/base_env.tar.gz", paths)
             self.assertNotIn("results/demo/demo.h5", paths)
             self.assertIn("results/demo/stage1_artifacts/", paths)

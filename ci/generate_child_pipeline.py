@@ -8,10 +8,11 @@ import re
 import shlex
 
 VITIS_IMAGE = "$VITIS_IMAGE"
-STAGE1_CMD = (
-    'python3 -u ../../hls4ml_build.py --csim --synth '
+CSIM_CMD = (
+    'python3 -u ../../hls4ml_build.py --csim '
     '--csim-atol "$CSIM_ATOL" --csim-rtol "$CSIM_RTOL"'
 )
+CSYNTH_CMD = "python3 -u ../../hls4ml_build.py --csynth-from-csim"
 CONTINUE_CMD = "python3 -u ../../hls4ml_build.py --continue-after-synth"
 
 
@@ -38,7 +39,7 @@ def main() -> None:
 
     lines: list[str] = []
     lines.extend(
-        ["stages:", "  - stage1", "  - build", "  - compare", "  - hil", "  - results", ""]
+        ["stages:", "  - csim", "  - csynth", "  - build", "  - compare", "  - hil", "  - results", ""]
     )
 
     all_build_jobs: list[str] = []
@@ -46,7 +47,8 @@ def main() -> None:
     for model_path in models:
         model_stub = Path(model_path).stem
         model_slug = slug(model_stub)
-        stage1_job = f"stage1_{model_slug}"
+        csim_job = f"csim_{model_slug}"
+        csynth_job = f"csynth_{model_slug}"
         build_job = f"build_{model_slug}"
         all_build_jobs.append(build_job)
         model_filename = Path(model_path).name
@@ -56,8 +58,8 @@ def main() -> None:
         input_path = f"../../models/X_test_{model_stub}.npy"
         labels_path = f"../../models/labels_test_{model_stub}.npy"
 
-        lines.append(f"{stage1_job}:")
-        lines.append("  stage: stage1")
+        lines.append(f"{csim_job}:")
+        lines.append("  stage: csim")
         lines.append(f"  image: {VITIS_IMAGE}")
         lines.append("  tags:")
         lines.append("    - ${HLS4ML_RUNNER_TAG}")
@@ -89,9 +91,41 @@ def main() -> None:
             f"--inputs {shlex.quote(input_path)} --labels {shlex.quote(labels_path)}"
         )
         lines.append(
-            f"    - {STAGE1_CMD} --model {shlex.quote(model_filename)} "
+            f"    - {CSIM_CMD} --model {shlex.quote(model_filename)} "
             f"--inputs {shlex.quote(input_path)}"
         )
+        lines.append("  artifacts:")
+        lines.append("    when: always")
+        lines.append("    expire_in: 2 days")
+        lines.append("    paths:")
+        lines.append(f"      - results/{model_stub}/model_info.json")
+        lines.append(f"      - results/{model_stub}/validation_inputs.npy")
+        lines.append(f"      - results/{model_stub}/keras_reference_predictions.npy")
+        lines.append(f"      - results/{model_stub}/fifo_profile_inputs.npy")
+        lines.append(f"      - results/{model_stub}/fifo_profile_predictions.npy")
+        lines.append(f"      - results/{model_stub}/{project_dir}/")
+        lines.append(f"      - results/{model_stub}/stage1_artifacts/csim_comparison.json")
+        lines.append(f"      - results/{model_stub}/stage1_artifacts/csim_metadata.json")
+        lines.append("")
+
+        lines.append(f"{csynth_job}:")
+        lines.append("  stage: csynth")
+        lines.append(f"  image: {VITIS_IMAGE}")
+        lines.append("  tags:")
+        lines.append("    - ${HLS4ML_RUNNER_TAG}")
+        lines.append("  needs:")
+        lines.append("    - pipeline: $PARENT_PIPELINE_ID")
+        lines.append("      job: check")
+        lines.append("      artifacts: true")
+        lines.append(f"    - job: {csim_job}")
+        lines.append("      artifacts: true")
+        lines.append("  script:")
+        lines.append("    - set -euo pipefail")
+        lines.append("    - source /opt/conda/etc/profile.d/conda.sh")
+        lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
+        lines.append(f"    - cd {shlex.quote(run_dir)}")
+        lines.append("    - conda activate hls4ml-base")
+        lines.append(f"    - {CSYNTH_CMD}")
         lines.append(f"    - project_dir={shlex.quote(project_dir)}")
         lines.append('    - test -d "$project_dir"')
         lines.append(
@@ -148,7 +182,7 @@ def main() -> None:
         lines.append("    - pipeline: $PARENT_PIPELINE_ID")
         lines.append("      job: check")
         lines.append("      artifacts: true")
-        lines.append(f"    - job: {stage1_job}")
+        lines.append(f"    - job: {csynth_job}")
         lines.append("      artifacts: true")
         lines.append("  script:")
         lines.append("    - set -euo pipefail")
@@ -159,6 +193,7 @@ def main() -> None:
         lines.append(f"    - {CONTINUE_CMD}")
         lines.append("  artifacts:")
         lines.append("    when: always")
+        lines.append("    expire_in: 2 days")
         lines.append("    paths:")
         lines.append(f"      - results/{model_stub}/")
         lines.append("")

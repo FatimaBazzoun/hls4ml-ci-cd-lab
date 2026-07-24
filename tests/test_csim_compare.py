@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -306,6 +307,12 @@ class CsimComparisonTests(unittest.TestCase):
             conversion_kwargs = {}
             converted_model = None
 
+            def fake_compare(*args, **kwargs):
+                output_path = args[3]
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_text('{"passed": true}\n', encoding="utf-8")
+                return {"passed": True}
+
             def fake_convert(*args, **kwargs):
                 nonlocal converted_model
                 conversion_kwargs.update(kwargs)
@@ -328,7 +335,6 @@ class CsimComparisonTests(unittest.TestCase):
                     "--inputs",
                     str(input_path),
                     "--csim",
-                    "--synth",
                     "--csim-atol",
                     "0.125",
                     "--csim-rtol",
@@ -351,7 +357,7 @@ class CsimComparisonTests(unittest.TestCase):
                 ), mock.patch.object(
                     hls4ml_build, "run_command"
                 ), mock.patch.object(
-                    hls4ml_build, "compare_files"
+                    hls4ml_build, "compare_files", side_effect=fake_compare
                 ), mock.patch.object(
                     hls4ml_build,
                     "parse_and_preserve",
@@ -385,14 +391,14 @@ class CsimComparisonTests(unittest.TestCase):
                 converted_model.output_dir / "tb_data/tb_output_predictions.dat",
                 ndmin=2,
             )
-            self.assertEqual(downstream_inputs.shape, (5, 4))
-            self.assertEqual(downstream_predictions.shape, (5, 10))
+            self.assertEqual(downstream_inputs.shape, (1000, 4))
+            self.assertEqual(downstream_predictions.shape, (1000, 10))
             np.testing.assert_array_equal(
-                downstream_inputs, np.load(input_path)[:5]
+                downstream_inputs, np.load(input_path)
             )
             np.testing.assert_array_equal(
                 downstream_predictions,
-                np.load(run_dir / "keras_reference_predictions.npy")[:5],
+                np.load(run_dir / "keras_reference_predictions.npy"),
             )
 
     def test_fifo_profile_uses_first_five_of_full_validation_data(self) -> None:
@@ -515,18 +521,21 @@ class CsimComparisonTests(unittest.TestCase):
                 "".join(prediction_rows[:5]),
             )
 
-    def test_downstream_replacement_is_after_comparison_and_csynth(self) -> None:
+    def test_downstream_replacement_is_only_after_restored_csynth(self) -> None:
         source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
-        main_source = source[source.index("def main()") :]
-        replacement = main_source.index("replace_with_downstream_testbench(")
+        csynth_source = source[
+            source.index("def synthesize_after_csim()") :
+            source.index("def continue_after_synth()")
+        ]
+        replacement = csynth_source.index("replace_with_downstream_testbench(")
         for marker in (
-            'print("STAGE1_CSIM_COMPLETE")',
-            'print("STAGE1_COMPARISON_COMPLETE")',
             'print("STAGE1_CSYNTH_COMPLETE")',
             "parse_and_preserve(",
             "write_build_metadata(",
         ):
-            self.assertLess(main_source.index(marker), replacement)
+            self.assertLess(csynth_source.index(marker), replacement)
+        csim_source = source[source.index("def main()") :]
+        self.assertNotIn("replace_with_downstream_testbench(", csim_source)
 
     def test_full_numerical_comparison_still_covers_1000_by_10(self) -> None:
         reference = np.arange(10000, dtype=np.float64).reshape(1000, 10)
@@ -552,9 +561,30 @@ class CsimComparisonTests(unittest.TestCase):
             source,
         )
         self.assertIn(
-            '"v++",\n                    "-c",\n                    "--mode",\n                    "hls"',
+            '"v++",\n            "-c",\n            "--mode",\n            "hls"',
             source,
         )
+
+    def test_fifo_related_source_lines_match_e95a612_exactly(self) -> None:
+        repository = Path(__file__).resolve().parents[1]
+        baseline = subprocess.run(
+            [
+                "git",
+                "show",
+                "e95a6128917b49cd95275f6d303abf97e0484efd:hls4ml_build.py",
+            ],
+            cwd=repository,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        current = (repository / "hls4ml_build.py").read_text(encoding="utf-8")
+
+        def fifo_lines(text: str) -> list[str]:
+            return [line for line in text.splitlines() if "fifo" in line.lower()]
+
+        self.assertEqual(fifo_lines(current), fifo_lines(baseline))
+        self.assertNotIn("fifo_depth.json", current)
 
     def test_generated_softmax_tables_and_inferred_accumulators(self) -> None:
         import hls4ml
@@ -820,7 +850,6 @@ class CsimComparisonTests(unittest.TestCase):
             "--inputs",
             "inputs.npy",
             "--csim",
-            "--synth",
             "--csim-rtol",
             "0",
         ]

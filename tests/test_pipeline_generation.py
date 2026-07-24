@@ -45,23 +45,37 @@ class PipelineGenerationTests(unittest.TestCase):
         ]
         _, pipeline = self.generate(models)
         self.assertEqual(
-            pipeline["stages"], ["stage1", "build", "compare", "hil", "results"]
+            pipeline["stages"], ["csim", "csynth", "build", "compare", "hil", "results"]
         )
         for model_path in models:
             stub = Path(model_path).stem
-            stage1 = pipeline[f"stage1_{stub}"]
+            csim = pipeline[f"csim_{stub}"]
+            csynth = pipeline[f"csynth_{stub}"]
             build = pipeline[f"build_{stub}"]
-            self.assertEqual(stage1["stage"], "stage1")
+            self.assertEqual(csim["stage"], "csim")
+            self.assertEqual(csynth["stage"], "csynth")
             self.assertEqual(build["stage"], "build")
-            self.assertEqual(stage1["artifacts"]["expire_in"], "2 days")
+            self.assertEqual(csim["artifacts"]["expire_in"], "2 days")
+            self.assertEqual(csynth["artifacts"]["expire_in"], "2 days")
             self.assertEqual(
-                stage1["needs"],
+                csim["needs"],
                 [
                     {
                         "pipeline": "$PARENT_PIPELINE_ID",
                         "job": "check",
                         "artifacts": True,
                     }
+                ],
+            )
+            self.assertEqual(
+                csynth["needs"],
+                [
+                    {
+                        "pipeline": "$PARENT_PIPELINE_ID",
+                        "job": "check",
+                        "artifacts": True,
+                    },
+                    {"job": f"csim_{stub}", "artifacts": True},
                 ],
             )
             self.assertEqual(
@@ -72,12 +86,12 @@ class PipelineGenerationTests(unittest.TestCase):
                         "job": "check",
                         "artifacts": True,
                     },
-                    {"job": f"stage1_{stub}", "artifacts": True},
+                    {"job": f"csynth_{stub}", "artifacts": True},
                 ],
             )
             project_assignment = next(
                 command
-                for command in stage1["script"]
+                for command in csynth["script"]
                 if command.startswith("project_dir=")
             )
             self.assertEqual(
@@ -87,14 +101,17 @@ class PipelineGenerationTests(unittest.TestCase):
 
     def test_arbitrary_name_is_sanitized(self) -> None:
         _, pipeline = self.generate(["models/a-model.v2.keras"])
-        self.assertIn("stage1_a_model_v2", pipeline)
+        self.assertIn("csim_a_model_v2", pipeline)
+        self.assertIn("csynth_a_model_v2", pipeline)
         self.assertIn("build_a_model_v2", pipeline)
 
-    def test_stage1_flags_and_artifacts(self) -> None:
+    def test_csim_flags_and_artifacts(self) -> None:
         text, pipeline = self.generate(["models/example.h5"])
-        job = pipeline["stage1_example"]
+        job = pipeline["csim_example"]
         command_text = "\n".join(job["script"])
-        self.assertIn("--csim --synth", command_text)
+        self.assertIn("hls4ml_build.py --csim ", command_text)
+        self.assertNotIn("--synth", command_text)
+        self.assertNotIn("--csynth-from-csim", command_text)
         self.assertIn('--csim-atol "$CSIM_ATOL"', command_text)
         self.assertIn('--csim-rtol "$CSIM_RTOL"', command_text)
         self.assertIn("CSIM_ATOL is required", command_text)
@@ -110,20 +127,23 @@ class PipelineGenerationTests(unittest.TestCase):
         paths = job["artifacts"]["paths"]
         self.assertNotIn("ci_artifacts/base_env.tar.gz", paths)
         self.assertNotIn("results/example/example.h5", paths)
-        self.assertIn("results/example/stage1_artifacts/", paths)
+        self.assertIn("results/example/stage1_artifacts/csim_comparison.json", paths)
+        self.assertIn("results/example/stage1_artifacts/csim_metadata.json", paths)
         self.assertIn("results/example/model_info.json", paths)
+        self.assertIn("results/example/validation_inputs.npy", paths)
+        self.assertIn("results/example/keras_reference_predictions.npy", paths)
         self.assertIn(
-            "results/example/hls4ml_project_example_unified/vitis_workspace/*/vitis_unified_project/",
+            "results/example/hls4ml_project_example_unified/",
             paths,
         )
 
     def test_cleanup_is_ordered_and_scoped_to_generated_project(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
-        script = pipeline["stage1_example"]["script"]
+        script = pipeline["csynth_example"]["script"]
         build_index = next(
             index
             for index, command in enumerate(script)
-            if "hls4ml_build.py --csim --synth" in command
+            if "hls4ml_build.py --csynth-from-csim" in command
         )
         cleanup = script[build_index + 1 :]
         self.assertEqual(cleanup[0], "project_dir=hls4ml_project_example_unified")
@@ -137,9 +157,9 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertTrue(any("-name tmp.cache" in command for command in cleanup))
         self.assertFalse(any("model_stub[:8]" in command for command in cleanup))
 
-    def test_required_stage1_artifact_paths_remain(self) -> None:
+    def test_required_csynth_artifact_paths_remain(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
-        paths = pipeline["stage1_example"]["artifacts"]["paths"]
+        paths = pipeline["csynth_example"]["artifacts"]["paths"]
         project = "results/example/hls4ml_project_example_unified"
         required = {
             "results/example/stage1_artifacts/",
@@ -160,11 +180,11 @@ class PipelineGenerationTests(unittest.TestCase):
 
     def test_cleanup_follows_completed_stage1_flow(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
-        script = pipeline["stage1_example"]["script"]
+        script = pipeline["csynth_example"]["script"]
         build_index = next(
             index
             for index, command in enumerate(script)
-            if "hls4ml_build.py --csim --synth" in command
+            if "hls4ml_build.py --csynth-from-csim" in command
         )
         cleanup_index = next(
             index
@@ -174,29 +194,35 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertGreater(cleanup_index, build_index)
 
         build_source = BUILD_SCRIPT.read_text(encoding="utf-8")
-        ordered_markers = (
+        csim_markers = (
             "STAGE1_CSIM_COMPLETE",
             "STAGE1_COMPARISON_COMPLETE",
+            "write_csim_metadata(",
+        )
+        csynth_markers = (
             "STAGE1_CSYNTH_COMPLETE",
             "parse_and_preserve(",
             "write_build_metadata(",
         )
-        positions = [build_source.rindex(marker) for marker in ordered_markers]
-        self.assertEqual(positions, sorted(positions))
+        for markers in (csim_markers, csynth_markers):
+            positions = [build_source.rindex(marker) for marker in markers]
+            self.assertEqual(positions, sorted(positions))
 
     def test_numerical_and_build_invariants_are_unchanged(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
-        stage1_script = "\n".join(pipeline["stage1_example"]["script"])
-        stage2_script = "\n".join(pipeline["build_example"]["script"])
+        csim_script = "\n".join(pipeline["csim_example"]["script"])
+        csynth_script = "\n".join(pipeline["csynth_example"]["script"])
+        build_script = "\n".join(pipeline["build_example"]["script"])
         self.assertIn(
-            'python3 -u ../../hls4ml_build.py --csim --synth '
+            'python3 -u ../../hls4ml_build.py --csim '
             '--csim-atol "$CSIM_ATOL" --csim-rtol "$CSIM_RTOL" '
             '--model example.h5 --inputs ../../models/X_test_example.npy',
-            stage1_script,
+            csim_script,
         )
+        self.assertIn("--csynth-from-csim", csynth_script)
         self.assertIn(
             "python3 -u ../../hls4ml_build.py --continue-after-synth",
-            stage2_script,
+            build_script,
         )
 
         build_source = BUILD_SCRIPT.read_text(encoding="utf-8")
@@ -207,7 +233,7 @@ class PipelineGenerationTests(unittest.TestCase):
             '"fixed<20,8>"',
             'config["LayerName"]["softmax"]["TableSize"] = 16384',
             '"vitis-run",\n                    "--mode",\n                    "hls",\n                    "--csim"',
-            '"v++",\n                    "-c",\n                    "--mode",\n                    "hls"',
+            '"v++",\n            "-c",\n            "--mode",\n            "hls"',
             '"vitis-run",\n            "--mode",\n            "hls",\n            "--package"',
             '"vitis-run",\n            "--mode",\n            "hls",\n            "--cosim"',
             'run_command(["./link_system.sh"]',
@@ -254,19 +280,24 @@ class PipelineGenerationTests(unittest.TestCase):
                         encoding="utf-8"
                     )
                 )
-                stage1 = next(
+                csim = next(
                     job
                     for job in pipeline.values()
-                    if isinstance(job, dict) and job.get("stage") == "stage1"
+                    if isinstance(job, dict) and job.get("stage") == "csim"
                 )
-                stage2 = next(
+                csynth = next(
+                    job
+                    for job in pipeline.values()
+                    if isinstance(job, dict) and job.get("stage") == "csynth"
+                )
+                build = next(
                     job
                     for job in pipeline.values()
                     if isinstance(job, dict) and job.get("stage") == "build"
                 )
-                full_script = root / "generated-stage1.sh"
+                full_script = root / "generated-csim.sh"
                 full_script.write_text(
-                    "\n".join(stage1["script"]) + "\n", encoding="utf-8"
+                    "\n".join(csim["script"]) + "\n", encoding="utf-8"
                 )
                 subprocess.run(["bash", "-n", str(full_script)], check=True)
 
@@ -277,18 +308,18 @@ class PipelineGenerationTests(unittest.TestCase):
                 project_dir = f"hls4ml_project_{model_stub}_unified"
                 input_path = f"../../models/X_test_{model_stub}.npy"
                 labels_path = f"../../models/labels_test_{model_stub}.npy"
-                commands = stage1["script"]
+                commands = csim["script"]
                 run_assignment = next(
                     command for command in commands if command.startswith("run_dir=")
                 )
                 project_assignment = next(
                     command
-                    for command in commands
+                    for command in csynth["script"]
                     if command.startswith("project_dir=")
                 )
                 cleanup = [
                     command
-                    for command in commands
+                    for command in csynth["script"]
                     if command.startswith('find "$project_dir"')
                 ]
                 self.assertEqual(len(cleanup), 3)
@@ -317,7 +348,7 @@ class PipelineGenerationTests(unittest.TestCase):
                 build_command = next(
                     command
                     for command in commands
-                    if "hls4ml_build.py --csim --synth" in command
+                    if "hls4ml_build.py --csim " in command
                 )
                 build_args = shlex.split(build_command)
                 self.assertEqual(
@@ -326,10 +357,14 @@ class PipelineGenerationTests(unittest.TestCase):
                 self.assertEqual(
                     build_args[build_args.index("--inputs") + 1], input_path
                 )
-                stage2_cd = next(
-                    command for command in stage2["script"] if command.startswith("cd ")
+                csynth_cd = next(
+                    command for command in csynth["script"] if command.startswith("cd ")
                 )
-                self.assertEqual(shlex.split(stage2_cd), ["cd", run_dir])
+                build_cd = next(
+                    command for command in build["script"] if command.startswith("cd ")
+                )
+                self.assertEqual(shlex.split(csynth_cd), ["cd", run_dir])
+                self.assertEqual(shlex.split(build_cd), ["cd", run_dir])
 
                 intended_project = root / project_dir
                 intended_project.mkdir(parents=True)
@@ -363,7 +398,28 @@ class PipelineGenerationTests(unittest.TestCase):
                 for marker_name in marker_names:
                     self.assertFalse((root / marker_name).exists())
 
-    def test_stage2_continues_without_synthesis(self) -> None:
+    def test_csynth_restores_without_conversion_or_csim(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        job = pipeline["csynth_example"]
+        command_text = "\n".join(job["script"])
+        self.assertIn("--csynth-from-csim", command_text)
+        self.assertNotIn("--model", command_text)
+        self.assertNotIn("--inputs", command_text)
+        self.assertNotIn("--csim ", command_text)
+        self.assertNotIn("model_metadata.py", command_text)
+        self.assertEqual(
+            job["needs"],
+            [
+                {
+                    "pipeline": "$PARENT_PIPELINE_ID",
+                    "job": "check",
+                    "artifacts": True,
+                },
+                {"job": "csim_example", "artifacts": True},
+            ],
+        )
+
+    def test_build_continues_without_synthesis(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
         job = pipeline["build_example"]
         command_text = "\n".join(job["script"])
@@ -380,7 +436,7 @@ class PipelineGenerationTests(unittest.TestCase):
                     "job": "check",
                     "artifacts": True,
                 },
-                {"job": "stage1_example", "artifacts": True},
+                {"job": "csynth_example", "artifacts": True},
             ],
         )
         self.assertIn(
