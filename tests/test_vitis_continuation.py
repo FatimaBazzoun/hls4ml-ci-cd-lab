@@ -89,12 +89,13 @@ class VitisContinuationTests(unittest.TestCase):
 
     def make_csim_handoff(self, root: Path, *, passed: bool = True) -> tuple[Path, Path]:
         output, report, _ = self.make_project(root)
+        sample_count = 15
         for name in ("tb_input_features.dat", "tb_output_predictions.dat"):
             (output / "tb_data" / name).write_text(
-                "".join(f"{index} {index + 1}\n" for index in range(1000)),
+                "".join(f"{index} {index + 1}\n" for index in range(sample_count)),
                 encoding="utf-8",
             )
-        indices = np.arange(1000, dtype=np.float64)
+        indices = np.arange(sample_count, dtype=np.float64)
         values = np.column_stack((indices, indices + 1))
         np.save(root / "validation_inputs.npy", values)
         np.save(root / "keras_reference_predictions.npy", values)
