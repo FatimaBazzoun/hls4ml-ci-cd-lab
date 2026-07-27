@@ -522,7 +522,10 @@ def synthesize_after_csim() -> int:
         relocate_text_file(path, old_output_dir, output_dir)
 
     hls_work_dir, _, _ = validate_continuation_project(output_dir, project_name, top)
-    validate_testbench_data(output_dir, 1000, workload="Stage 1 csim")
+    validation_inputs = np.load(run_dir / "validation_inputs.npy")
+    validate_testbench_data(
+        output_dir, validation_inputs.shape[0], workload="Stage 1 csim"
+    )
     require_tool("v++")
     print("STAGE1_CSYNTH_START")
     run_command(
@@ -568,7 +571,7 @@ def synthesize_after_csim() -> int:
     )
     replace_with_downstream_testbench(
         output_dir,
-        np.load(run_dir / "validation_inputs.npy"),
+        validation_inputs,
         np.load(run_dir / "keras_reference_predictions.npy"),
     )
     return 0
