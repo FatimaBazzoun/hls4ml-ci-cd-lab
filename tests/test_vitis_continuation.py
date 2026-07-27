@@ -133,9 +133,14 @@ class VitisContinuationTests(unittest.TestCase):
                     hls4ml_build,
                     "parse_and_preserve",
                     return_value={"source_report": str(report)},
-                ), mock.patch.object(hls4ml_build, "load_qmodel") as load_model:
+                ) as preserve, mock.patch.object(
+                    hls4ml_build, "load_qmodel"
+                ) as load_model:
                     self.assertEqual(hls4ml_build.synthesize_after_csim(), 0)
                     load_model.assert_not_called()
+                    self.assertEqual(
+                        preserve.call_args.kwargs["report_label"], "initial"
+                    )
             finally:
                 os.chdir(previous)
 
@@ -236,6 +241,119 @@ class VitisContinuationTests(unittest.TestCase):
                 os.chdir(previous)
 
             self.assertEqual(calls, [])
+
+    def test_fifo_optimization_loads_model_graph_once_and_reruns_csynth(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, report, _ = self.make_project(root)
+            model_graph = root / "stage1_artifacts/model_graph.fml"
+            model_graph.write_bytes(b"serialized")
+            calls = []
+
+            class FakeWriter:
+                def get_vitis_hls_dir(self, model):
+                    return str(output / "vitis_workspace/demo_project")
+
+                def get_vitis_unified_working_directory(self, model):
+                    return str(output / "vitis_workspace")
+
+            class FakeBackend:
+                writer = FakeWriter()
+
+                def prepare_sim_config_file(self, model, is_csim, enable_fifo_sizing):
+                    calls.append(("prepare", is_csim, enable_fifo_sizing))
+
+            class FakeModelGraph:
+                def __init__(self):
+                    self.config = mock.Mock()
+                    self.config.config = {"OutputDir": "/old/job/project"}
+                    self.config.backend = FakeBackend()
+
+                def apply_flow(self, flow):
+                    calls.append(("flow", flow))
+                    (output / "hls_kernel_config.cfg").write_text(
+                        "cosim.enable_fifo_sizing=false\n", encoding="utf-8"
+                    )
+                    (output / "fifo_depths.json").write_text(
+                        json.dumps(
+                            {"layer_out": {"initial": 2, "optimized": 9}}
+                        ),
+                        encoding="utf-8",
+                    )
+
+                def save(self, path):
+                    calls.append(("save", path))
+
+            graph = FakeModelGraph()
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(
+                    hls4ml_build.hls4ml.converters,
+                    "load_saved_model",
+                    return_value=graph,
+                ) as load_saved, mock.patch.object(
+                    hls4ml_build.hls4ml.model.optimizer, "get_optimizer"
+                ) as get_optimizer, mock.patch.object(
+                    hls4ml_build, "require_tool"
+                ), mock.patch.object(
+                    hls4ml_build,
+                    "run_command",
+                    side_effect=lambda *args: calls.append(("command", *args)),
+                ), mock.patch.object(
+                    hls4ml_build,
+                    "parse_and_preserve",
+                    return_value={"source_report": str(report)},
+                ) as preserve, mock.patch.object(
+                    hls4ml_build, "load_qmodel"
+                ) as load_keras, mock.patch.object(
+                    hls4ml_build.hls4ml.converters, "convert_from_keras_model"
+                ) as convert:
+                    self.assertEqual(hls4ml_build.optimize_fifos_after_synth(), 0)
+                    load_saved.assert_called_once_with(model_graph, output_dir=root)
+                    load_keras.assert_not_called()
+                    convert.assert_not_called()
+                    self.assertEqual(
+                        preserve.call_args.kwargs["report_label"], "post_fifo"
+                    )
+            finally:
+                os.chdir(previous)
+
+            get_optimizer.return_value.configure.assert_called_once_with(
+                profiling_fifo_depth=100_000
+            )
+            self.assertEqual(
+                [call for call in calls if call[0] == "flow"],
+                [("flow", "vitisunified:fifo_depth_optimization")],
+            )
+            command = next(call for call in calls if call[0] == "command")
+            self.assertEqual(command[1][0:4], ["v++", "-c", "--mode", "hls"])
+            self.assertIn(("prepare", True, False), calls)
+            self.assertEqual(
+                json.loads((output / "fifo_depth.json").read_text()),
+                {"layer_out": 9},
+            )
+            self.assertTrue((output / "fifo_depths.json").exists())
+
+    def test_fifo_sizing_must_be_explicitly_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "hls_kernel_config.cfg"
+            for invalid in (
+                "cosim.enable_fifo_sizing=true\n",
+                "cosim.enable_fifo_sizing={ENABLE_FIFO_SIZING}\n",
+                "syn.top=demo\n",
+            ):
+                config.write_text(invalid, encoding="utf-8")
+                with self.assertRaisesRegex(
+                    ValueError, "cosim.enable_fifo_sizing=false"
+                ):
+                    hls4ml_build.verify_fifo_sizing_disabled(config)
+
+            config.write_text(
+                "syn.top=demo\ncosim.enable_fifo_sizing=false\n",
+                encoding="utf-8",
+            )
+            hls4ml_build.verify_fifo_sizing_disabled(config)
 
     def test_missing_workspace_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

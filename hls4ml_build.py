@@ -20,6 +20,8 @@ from ci.parse_csynth_report import parse_and_preserve
 
 
 FIFO_PROFILE_SAMPLES = 5
+FIFO_FLOW = "vitisunified:fifo_depth_optimization"
+MODEL_GRAPH_FILE = "stage1_artifacts/model_graph.fml"
 
 
 def configure_common(config: dict, model) -> None:
@@ -81,6 +83,11 @@ def parse_args() -> argparse.Namespace:
         "--csynth-from-csim",
         action="store_true",
         help="Run C synthesis from a restored, successfully compared C-simulation project",
+    )
+    parser.add_argument(
+        "--fifo-opt-after-synth",
+        action="store_true",
+        help="Optimize FIFO depths on the serialized ModelGraph and rerun C synthesis",
     )
     parser.add_argument("--csim", action="store_true", help="Run C simulation")
     parser.add_argument("--cosim", action="store_true", help="Run RTL co-simulation")
@@ -288,6 +295,22 @@ def generated_top(config_path: Path) -> str:
     raise ValueError(f"Generated configuration has no syn.top value: {config_path}")
 
 
+def verify_fifo_sizing_disabled(config_path: Path) -> None:
+    """Require the generated cosimulation configuration to disable FIFO sizing."""
+    if not config_path.exists():
+        raise FileNotFoundError(f"Generated cosimulation configuration not found: {config_path}")
+    settings: dict[str, str] = {}
+    for line in config_path.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            settings[key.strip()] = value.strip()
+    if settings.get("cosim.enable_fifo_sizing") != "false":
+        raise ValueError(
+            "Generated cosimulation configuration must contain "
+            f"cosim.enable_fifo_sizing=false: {config_path}"
+        )
+
+
 def write_build_metadata(
     path: Path,
     *,
@@ -401,6 +424,38 @@ def load_csim_metadata(path: Path) -> dict[str, object]:
     if metadata["operations"] != ["csim"] or metadata["csim_passed"] is not True:
         raise ValueError("CSIM metadata does not confirm a successful CSIM-only job.")
     return metadata
+
+
+def write_fifo_depth_artifact(native_path: Path, artifact_path: Path) -> dict[str, int]:
+    """Validate hls4ml's native FIFO report and copy its optimized values."""
+    if not native_path.exists():
+        raise FileNotFoundError(f"Native FIFO depth report not found: {native_path}")
+    try:
+        native_depths = json.loads(native_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid native FIFO depth report: {native_path}") from exc
+    if not isinstance(native_depths, dict):
+        raise ValueError("Native FIFO depth report must contain a JSON object.")
+
+    optimized_depths: dict[str, int] = {}
+    for fifo_name, depths in native_depths.items():
+        if (
+            not isinstance(fifo_name, str)
+            or not isinstance(depths, dict)
+            or not isinstance(depths.get("optimized"), int)
+            or isinstance(depths.get("optimized"), bool)
+            or depths["optimized"] < 0
+        ):
+            raise ValueError(
+                "Native FIFO depth report has an invalid optimized value for "
+                f"{fifo_name!r}."
+            )
+        optimized_depths[fifo_name] = depths["optimized"]
+
+    artifact_path.write_text(
+        json.dumps(optimized_depths, indent=2) + "\n", encoding="utf-8"
+    )
+    return optimized_depths
 
 
 def relocate_text_file(path: Path, old_root: Path, new_root: Path) -> None:
@@ -547,6 +602,7 @@ def synthesize_after_csim() -> int:
         expected_top=top,
         artifact_dir=artifact_dir,
         job_root=run_dir,
+        report_label="initial",
     )
     print("C-synthesis report parsed\n")
 
@@ -570,6 +626,84 @@ def synthesize_after_csim() -> int:
         output_dir,
         np.load(run_dir / "validation_inputs.npy"),
         np.load(run_dir / "keras_reference_predictions.npy"),
+    )
+    return 0
+
+
+def optimize_fifos_after_synth() -> int:
+    """Apply native FIFO optimization once, then explicitly rerun C synthesis."""
+    run_dir = Path.cwd().resolve()
+    artifact_dir = run_dir / "stage1_artifacts"
+    metadata = load_build_metadata(artifact_dir / "build_metadata.json")
+    model = str(metadata["model"])
+    project_name = str(metadata["project_name"])
+    top = str(metadata["top"])
+    output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
+    model_graph_path = run_dir / MODEL_GRAPH_FILE
+
+    if not model_graph_path.exists():
+        raise FileNotFoundError(f"Serialized hls4ml ModelGraph not found: {model_graph_path}")
+
+    hls_model = hls4ml.converters.load_saved_model(
+        model_graph_path, output_dir=run_dir
+    )
+    hls_model.config.config["OutputDir"] = str(output_dir)
+    hls4ml.model.optimizer.get_optimizer(FIFO_FLOW).configure(
+        profiling_fifo_depth=100_000
+    )
+
+    print("FIFO_OPTIMIZATION_START")
+    hls_model.apply_flow(FIFO_FLOW)
+    print("FIFO_OPTIMIZATION_COMPLETE")
+    verify_fifo_sizing_disabled(output_dir / "hls_kernel_config.cfg")
+
+    native_depths = output_dir / "fifo_depths.json"
+    write_fifo_depth_artifact(native_depths, output_dir / "fifo_depth.json")
+    hls_model.save(model_graph_path)
+
+    writer = hls_model.config.backend.writer
+    hls_work_dir = Path(writer.get_vitis_hls_dir(hls_model)).resolve()
+    workspace = Path(writer.get_vitis_unified_working_directory(hls_model)).resolve()
+    validate_testbench_data(
+        output_dir, FIFO_PROFILE_SAMPLES, workload="FIFO profiling"
+    )
+    hls_model.config.backend.prepare_sim_config_file(hls_model, True, False)
+    require_tool("v++")
+    print("FIFO_OPT_CSYNTH_START")
+    run_command(
+        [
+            "v++",
+            "-c",
+            "--mode",
+            "hls",
+            "--config",
+            str(output_dir / "hls_kernel_config.cfg"),
+            "--work_dir",
+            "vitis_unified_project",
+        ],
+        hls_work_dir,
+        "post-FIFO C synthesis",
+    )
+    print("FIFO_OPT_CSYNTH_COMPLETE")
+
+    csynth_result = parse_and_preserve(
+        model=model,
+        output_dir=output_dir,
+        workspace=workspace,
+        expected_top=top,
+        artifact_dir=artifact_dir,
+        job_root=run_dir,
+        report_label="post_fifo",
+    )
+    csynth_report = Path(str(csynth_result["source_report"])).resolve()
+    write_build_metadata(
+        artifact_dir / "build_metadata.json",
+        model=model,
+        output_dir=output_dir,
+        workspace=workspace,
+        project_name=project_name,
+        top=top,
+        csynth_report=csynth_report,
     )
     return 0
 
@@ -668,6 +802,7 @@ def continue_after_synth() -> int:
         ),
         encoding="utf-8",
     )
+    verify_fifo_sizing_disabled(active_config)
     validate_testbench_data(
         output_dir,
         FIFO_PROFILE_SAMPLES,
@@ -703,7 +838,7 @@ def main() -> int:
     """Convert and optionally build one model with the Vitis Unified backend."""
     args = parse_args()
 
-    if args.continue_after_synth or args.csynth_from_csim:
+    if args.continue_after_synth or args.csynth_from_csim or args.fifo_opt_after_synth:
         if any(
             (
                 args.model,
@@ -720,14 +855,20 @@ def main() -> int:
             raise SystemExit(
                 "Restore-only modes cannot be combined with model conversion or build flags."
             )
-        if args.continue_after_synth and args.csynth_from_csim:
+        if sum(
+            (
+                args.continue_after_synth,
+                args.csynth_from_csim,
+                args.fifo_opt_after_synth,
+            )
+        ) > 1:
             raise SystemExit("Select only one restore-only mode.")
         try:
-            return (
-                continue_after_synth()
-                if args.continue_after_synth
-                else synthesize_after_csim()
-            )
+            if args.continue_after_synth:
+                return continue_after_synth()
+            if args.csynth_from_csim:
+                return synthesize_after_csim()
+            return optimize_fifos_after_synth()
         except Exception as exc:
             print(f"\nError: {exc}")
             import traceback
@@ -797,9 +938,6 @@ def main() -> int:
         config = config_from_keras_model(loaded_model, granularity="name")
         configure_common(config, loaded_model)
 
-        fifo_flow = "vitisunified:fifo_depth_optimization"
-        config["Flows"] = [fifo_flow]
-        hls4ml.model.optimizer.get_optimizer(fifo_flow).configure(profiling_fifo_depth=100_000)
         print("Config generated\n")
 
         print("[3/4] Converting to HLS4ML project files...")
@@ -870,6 +1008,10 @@ def main() -> int:
             print("C-simulation comparison passed\n")
 
             stage1_artifacts.mkdir(parents=True, exist_ok=True)
+            use_validation_testbench_data(
+                hls_model, fifo_input_path, fifo_reference_path
+            )
+            hls_model.save(Path(MODEL_GRAPH_FILE))
             write_csim_metadata(
                 stage1_artifacts / "csim_metadata.json",
                 model=model_stem,

@@ -45,18 +45,22 @@ class PipelineGenerationTests(unittest.TestCase):
         ]
         _, pipeline = self.generate(models)
         self.assertEqual(
-            pipeline["stages"], ["csim", "csynth", "build", "compare", "hil", "results"]
+            pipeline["stages"],
+            ["csim", "csynth", "fifo_opt", "build", "compare", "hil", "results"],
         )
         for model_path in models:
             stub = Path(model_path).stem
             csim = pipeline[f"csim_{stub}"]
             csynth = pipeline[f"csynth_{stub}"]
+            fifo_opt = pipeline[f"fifo_opt_{stub}"]
             build = pipeline[f"build_{stub}"]
             self.assertEqual(csim["stage"], "csim")
             self.assertEqual(csynth["stage"], "csynth")
+            self.assertEqual(fifo_opt["stage"], "fifo_opt")
             self.assertEqual(build["stage"], "build")
             self.assertEqual(csim["artifacts"]["expire_in"], "2 days")
             self.assertEqual(csynth["artifacts"]["expire_in"], "2 days")
+            self.assertEqual(fifo_opt["artifacts"]["expire_in"], "2 days")
             self.assertEqual(
                 csim["needs"],
                 [
@@ -79,7 +83,7 @@ class PipelineGenerationTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(
-                build["needs"],
+                fifo_opt["needs"],
                 [
                     {
                         "pipeline": "$PARENT_PIPELINE_ID",
@@ -87,6 +91,17 @@ class PipelineGenerationTests(unittest.TestCase):
                         "artifacts": True,
                     },
                     {"job": f"csynth_{stub}", "artifacts": True},
+                ],
+            )
+            self.assertEqual(
+                build["needs"],
+                [
+                    {
+                        "pipeline": "$PARENT_PIPELINE_ID",
+                        "job": "check",
+                        "artifacts": True,
+                    },
+                    {"job": f"fifo_opt_{stub}", "artifacts": True},
                 ],
             )
             project_assignment = next(
@@ -103,6 +118,7 @@ class PipelineGenerationTests(unittest.TestCase):
         _, pipeline = self.generate(["models/a-model.v2.keras"])
         self.assertIn("csim_a_model_v2", pipeline)
         self.assertIn("csynth_a_model_v2", pipeline)
+        self.assertIn("fifo_opt_a_model_v2", pipeline)
         self.assertIn("build_a_model_v2", pipeline)
 
     def test_csim_flags_and_artifacts(self) -> None:
@@ -129,6 +145,7 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertNotIn("results/example/example.h5", paths)
         self.assertIn("results/example/stage1_artifacts/csim_comparison.json", paths)
         self.assertIn("results/example/stage1_artifacts/csim_metadata.json", paths)
+        self.assertIn("results/example/stage1_artifacts/model_graph.fml", paths)
         self.assertIn("results/example/model_info.json", paths)
         self.assertIn("results/example/validation_inputs.npy", paths)
         self.assertIn("results/example/keras_reference_predictions.npy", paths)
@@ -436,13 +453,46 @@ class PipelineGenerationTests(unittest.TestCase):
                     "job": "check",
                     "artifacts": True,
                 },
-                {"job": "csynth_example", "artifacts": True},
+                {"job": "fifo_opt_example", "artifacts": True},
             ],
         )
         self.assertIn(
             "tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/",
             job["script"],
         )
+
+    def test_fifo_job_restores_model_graph_once_and_limits_cleanup(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        job = pipeline["fifo_opt_example"]
+        command_text = "\n".join(job["script"])
+        self.assertEqual(command_text.count("--fifo-opt-after-synth"), 1)
+        for forbidden in (
+            "--model",
+            "--inputs",
+            "--csim ",
+            "model_metadata.py",
+            "keras",
+            "convert",
+        ):
+            self.assertNotIn(forbidden, command_text)
+        self.assertEqual(job["artifacts"]["expire_in"], "2 days")
+        self.assertIn("results/example/", job["artifacts"]["paths"])
+        cleanup = [line for line in job["script"] if line.startswith('find "$project_dir"')]
+        self.assertEqual(cleanup, [])
+        self.assertIn(
+            "profiling_dir=hls4ml_project_example_unified/vitis_workspace/"
+            "example_project/vitis_unified_project/hls",
+            job["script"],
+        )
+        cleanup = [
+            line for line in job["script"] if line.startswith('find "$profiling_dir"')
+        ]
+        self.assertEqual(len(cleanup), 2)
+        self.assertIn("*.vcd", cleanup[0])
+        self.assertIn("*.wdb", cleanup[0])
+        self.assertIn("xsim.dir", cleanup[1])
+        self.assertTrue(all('"$profiling_dir"' in line for line in cleanup))
+        self.assertNotIn("*.log", command_text)
 
     def test_downstream_full_flow_jobs_are_reachable(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])

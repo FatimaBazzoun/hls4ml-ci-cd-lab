@@ -76,6 +76,56 @@ class CsynthReportTests(unittest.TestCase):
             self.assertIsNone(result["dsp"])
             self.assertIsNone(result["initiation_interval_max"])
 
+    def test_labeled_reports_do_not_overwrite_each_other(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            report = workspace / f"{TOP}_csynth.xml"
+            artifacts = root / "artifacts"
+
+            report.write_bytes(FIXTURE.read_bytes())
+            parse_and_preserve(
+                model="demo",
+                output_dir=root,
+                workspace=workspace,
+                expected_top=TOP,
+                artifact_dir=artifacts,
+                job_root=root,
+                report_label="initial",
+            )
+            initial_xml = artifacts / "reports" / f"initial_{report.name}"
+            initial_json = artifacts / "initial_csynth_report.json"
+            initial_xml_bytes = initial_xml.read_bytes()
+            initial_json_bytes = initial_json.read_bytes()
+
+            updated = FIXTURE.read_text(encoding="utf-8").replace(
+                "<LUT>11029</LUT>", "<LUT>9000</LUT>"
+            )
+            report.write_text(updated, encoding="utf-8")
+            parse_and_preserve(
+                model="demo",
+                output_dir=root,
+                workspace=workspace,
+                expected_top=TOP,
+                artifact_dir=artifacts,
+                job_root=root,
+                report_label="post_fifo",
+            )
+
+            self.assertEqual(initial_xml.read_bytes(), initial_xml_bytes)
+            self.assertEqual(initial_json.read_bytes(), initial_json_bytes)
+            self.assertEqual(
+                (artifacts / "reports" / f"post_fifo_{report.name}").read_text(),
+                updated,
+            )
+            self.assertEqual(
+                json.loads(
+                    (artifacts / "post_fifo_csynth_report.json").read_text()
+                )["lut"],
+                9000,
+            )
+
     def test_no_report_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, "No valid"):

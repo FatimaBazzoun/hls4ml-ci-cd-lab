@@ -13,6 +13,7 @@ CSIM_CMD = (
     '--csim-atol "$CSIM_ATOL" --csim-rtol "$CSIM_RTOL"'
 )
 CSYNTH_CMD = "python3 -u ../../hls4ml_build.py --csynth-from-csim"
+FIFO_OPT_CMD = "python3 -u ../../hls4ml_build.py --fifo-opt-after-synth"
 CONTINUE_CMD = "python3 -u ../../hls4ml_build.py --continue-after-synth"
 
 
@@ -39,7 +40,17 @@ def main() -> None:
 
     lines: list[str] = []
     lines.extend(
-        ["stages:", "  - csim", "  - csynth", "  - build", "  - compare", "  - hil", "  - results", ""]
+        [
+            "stages:",
+            "  - csim",
+            "  - csynth",
+            "  - fifo_opt",
+            "  - build",
+            "  - compare",
+            "  - hil",
+            "  - results",
+            "",
+        ]
     )
 
     all_build_jobs: list[str] = []
@@ -49,10 +60,22 @@ def main() -> None:
         model_slug = slug(model_stub)
         csim_job = f"csim_{model_slug}"
         csynth_job = f"csynth_{model_slug}"
+        fifo_opt_job = f"fifo_opt_{model_slug}"
         build_job = f"build_{model_slug}"
         all_build_jobs.append(build_job)
         model_filename = Path(model_path).name
         project_dir = f"hls4ml_project_{model_stub}_unified"
+        max_stem_len = 18 - len("_project")
+        proj_stem = (
+            model_stub[:max_stem_len]
+            if len(model_stub) > max_stem_len
+            else model_stub
+        )
+        project_name = f"{proj_stem}_project"
+        profiling_dir = (
+            f"{project_dir}/vitis_workspace/{project_name}/"
+            "vitis_unified_project/hls"
+        )
         run_dir = f"results/{model_stub}"
         model_copy = f"{run_dir}/{model_filename}"
         input_path = f"../../models/X_test_{model_stub}.npy"
@@ -106,6 +129,7 @@ def main() -> None:
         lines.append(f"      - results/{model_stub}/{project_dir}/")
         lines.append(f"      - results/{model_stub}/stage1_artifacts/csim_comparison.json")
         lines.append(f"      - results/{model_stub}/stage1_artifacts/csim_metadata.json")
+        lines.append(f"      - results/{model_stub}/stage1_artifacts/model_graph.fml")
         lines.append("")
 
         lines.append(f"{csynth_job}:")
@@ -172,6 +196,44 @@ def main() -> None:
         lines.append(f"      - results/{model_stub}/stage1_artifacts/")
         lines.append("")
 
+        lines.append(f"{fifo_opt_job}:")
+        lines.append("  stage: fifo_opt")
+        lines.append(f"  image: {VITIS_IMAGE}")
+        lines.append("  tags:")
+        lines.append("    - ${HLS4ML_RUNNER_TAG}")
+        lines.append("  needs:")
+        lines.append("    - pipeline: $PARENT_PIPELINE_ID")
+        lines.append("      job: check")
+        lines.append("      artifacts: true")
+        lines.append(f"    - job: {csynth_job}")
+        lines.append("      artifacts: true")
+        lines.append("  script:")
+        lines.append("    - set -euo pipefail")
+        lines.append("    - source /opt/conda/etc/profile.d/conda.sh")
+        lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
+        lines.append(f"    - cd {shlex.quote(run_dir)}")
+        lines.append("    - conda activate hls4ml-base")
+        lines.append(f"    - {FIFO_OPT_CMD}")
+        lines.append(f"    - project_dir={shlex.quote(project_dir)}")
+        lines.append('    - test -d "$project_dir"')
+        lines.append(f"    - profiling_dir={shlex.quote(profiling_dir)}")
+        lines.append('    - test -d "$profiling_dir"')
+        lines.append(
+            "    - find \"$profiling_dir\" -type f "
+            "\\( -name '*.vcd' -o -name '*.wdb' -o -name '*.wcfg' \\) -delete"
+        )
+        lines.append(
+            "    - find \"$profiling_dir\" -type d "
+            "\\( -name '.Xil' -o -name 'xsim.dir' -o -name tmp.cache \\) "
+            "-prune -exec rm -rf -- {} +"
+        )
+        lines.append("  artifacts:")
+        lines.append("    when: always")
+        lines.append("    expire_in: 2 days")
+        lines.append("    paths:")
+        lines.append(f"      - results/{model_stub}/")
+        lines.append("")
+
         lines.append(f"{build_job}:")
         lines.append("  stage: build")
         lines.append(f"  image: {VITIS_IMAGE}")
@@ -182,7 +244,7 @@ def main() -> None:
         lines.append("    - pipeline: $PARENT_PIPELINE_ID")
         lines.append("      job: check")
         lines.append("      artifacts: true")
-        lines.append(f"    - job: {csynth_job}")
+        lines.append(f"    - job: {fifo_opt_job}")
         lines.append("      artifacts: true")
         lines.append("  script:")
         lines.append("    - set -euo pipefail")

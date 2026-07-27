@@ -272,6 +272,7 @@ class CsimComparisonTests(unittest.TestCase):
                         prepare_sim_config_file=lambda *args: None,
                     ),
                 )
+                self.saved_path = None
 
             def compile(self) -> None:
                 tb_data = self.output_dir / "tb_data"
@@ -293,6 +294,11 @@ class CsimComparisonTests(unittest.TestCase):
                     (self.output_dir / config_name).write_text(
                         "syn.top=model_project_axi_stream\n", encoding="utf-8"
                     )
+
+            def save(self, path: Path) -> None:
+                self.saved_path = path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"serialized ModelGraph")
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -379,10 +385,16 @@ class CsimComparisonTests(unittest.TestCase):
             self.assertEqual(
                 np.load(conversion_kwargs["output_data_tb"]).shape[0], 5
             )
-            self.assertEqual(converted_model.config.config["InputData"], str(input_path.resolve()))
+            self.assertEqual(
+                Path(converted_model.config.config["InputData"]).name,
+                "fifo_profile_inputs.npy",
+            )
             self.assertEqual(
                 Path(converted_model.config.config["OutputPredictions"]).name,
-                "keras_reference_predictions.npy",
+                "fifo_profile_predictions.npy",
+            )
+            self.assertEqual(
+                converted_model.saved_path, Path("stage1_artifacts/model_graph.fml")
             )
             downstream_inputs = np.loadtxt(
                 converted_model.output_dir / "tb_data/tb_input_features.dat", ndmin=2
@@ -550,10 +562,17 @@ class CsimComparisonTests(unittest.TestCase):
         self.assertEqual(result["samples"], 1000)
         self.assertEqual(result["outputs_compared"], 10000)
 
-    def test_fifo_flow_and_explicit_vitis_operations_are_unchanged(self) -> None:
+    def test_fifo_flow_is_separate_from_csim_conversion(self) -> None:
         source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
-        self.assertIn('fifo_flow = "vitisunified:fifo_depth_optimization"', source)
+        self.assertIn('FIFO_FLOW = "vitisunified:fifo_depth_optimization"', source)
         self.assertIn("profiling_fifo_depth=100_000", source)
+        conversion = source[source.index("def main()") :]
+        self.assertNotIn('config["Flows"]', conversion)
+        fifo_function = source[
+            source.index("def optimize_fifos_after_synth()") :
+            source.index("def continue_after_synth()")
+        ]
+        self.assertEqual(fifo_function.count("hls_model.apply_flow(FIFO_FLOW)"), 1)
         self.assertIn('"{ENABLE_FIFO_SIZING}", "false"', source)
         self.assertNotIn('"{ENABLE_FIFO_SIZING}", "true"', source)
         self.assertIn(
@@ -565,26 +584,24 @@ class CsimComparisonTests(unittest.TestCase):
             source,
         )
 
-    def test_fifo_related_source_lines_match_e95a612_exactly(self) -> None:
-        repository = Path(__file__).resolve().parents[1]
-        baseline = subprocess.run(
-            [
-                "git",
-                "show",
-                "e95a6128917b49cd95275f6d303abf97e0484efd:hls4ml_build.py",
-            ],
-            cwd=repository,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        current = (repository / "hls4ml_build.py").read_text(encoding="utf-8")
-
-        def fifo_lines(text: str) -> list[str]:
-            return [line for line in text.splitlines() if "fifo" in line.lower()]
-
-        self.assertEqual(fifo_lines(current), fifo_lines(baseline))
-        self.assertNotIn("fifo_depth.json", current)
+    def test_fifo_depth_artifact_uses_native_optimized_values_without_increment(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            native = root / "fifo_depths.json"
+            artifact = root / "fifo_depth.json"
+            native.write_text(
+                json.dumps(
+                    {
+                        "layer1_out": {"initial": 2, "optimized": 7},
+                        "layer2_out": {"initial": 16, "optimized": 16},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = hls4ml_build.write_fifo_depth_artifact(native, artifact)
+            self.assertEqual(result, {"layer1_out": 7, "layer2_out": 16})
+            self.assertEqual(json.loads(artifact.read_text()), result)
+            self.assertTrue(native.exists())
 
     def test_generated_softmax_tables_and_inferred_accumulators(self) -> None:
         import hls4ml

@@ -100,12 +100,14 @@ def parse_and_preserve(
     expected_top: str,
     artifact_dir: Path,
     job_root: Path,
+    report_label: str | None = None,
 ) -> dict[str, object]:
     """Locate a report, copy it unchanged, and write normalized JSON."""
     report_path, root = locate_report(workspace, expected_top)
     reports_dir = artifact_dir / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
-    preserved_path = reports_dir / report_path.name
+    prefix = f"{report_label}_" if report_label else ""
+    preserved_path = reports_dir / f"{prefix}{report_path.name}"
     shutil.copyfile(report_path, preserved_path)
 
     try:
@@ -120,7 +122,7 @@ def parse_and_preserve(
         "source_report": source_report,
     }
     artifact_dir.mkdir(parents=True, exist_ok=True)
-    (artifact_dir / "csynth_report.json").write_text(
+    (artifact_dir / f"{prefix}csynth_report.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
     return result
