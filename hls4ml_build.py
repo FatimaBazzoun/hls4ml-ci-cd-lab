@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
+import tempfile
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 
@@ -171,6 +173,88 @@ def use_validation_testbench_data(
     """Point subsequent project writes at the complete Stage 1 validation data."""
     hls_model.config.config["InputData"] = str(input_path)
     hls_model.config.config["OutputPredictions"] = str(reference_path)
+
+
+def _fml_config(model_graph_path: Path) -> dict:
+    """Read the nested hls4ml config dict stored inside a saved .fml archive."""
+    with tarfile.open(model_graph_path, mode="r:gz") as archive:
+        with archive.extractfile("config.json") as config_file:
+            config_state = json.load(config_file)
+    return config_state["config"]
+
+
+def _fml_member_names(model_graph_path: Path) -> set[str]:
+    """Return the archive member names stored inside a saved .fml file."""
+    with tarfile.open(model_graph_path, mode="r:gz") as archive:
+        return {member.name for member in archive.getmembers()}
+
+
+def embed_testbench_data(model_graph_path: Path) -> None:
+    """Copy the input/output testbench files into an already-saved .fml archive.
+
+    hls4ml's serializer checks config_dict["InputData"] / ["OutputPredictions"],
+    but ModelGraph.save() actually stores those paths one level deeper, under
+    config_dict["config"]. The check always misses, so input_data_tb.npy and
+    output_data_tb.npy are silently left out of the archive even though
+    load_saved_model() expects to find them there. This patches the archive
+    hls4ml already wrote, using the paths read from the correct nested
+    location. Remove once the upstream serializer bug is fixed.
+    """
+    model_config = _fml_config(model_graph_path)
+    present = _fml_member_names(model_graph_path)
+
+    with tempfile.TemporaryDirectory(prefix="fml_patch_") as tmpdir:
+        staged = {}
+        for config_key, member_stem in (
+            ("InputData", "input_data_tb"),
+            ("OutputPredictions", "output_data_tb"),
+        ):
+            source = model_config.get(config_key)
+            if not source:
+                continue
+            member_name = member_stem + Path(source).suffix
+            if member_name in present:
+                continue
+            source_path = Path(source)
+            if not source_path.exists():
+                raise FileNotFoundError(
+                    f"Testbench source file for {config_key} not found: {source_path}"
+                )
+            staged[member_name] = source_path.read_bytes()
+
+        if not staged:
+            return
+
+        # tarfile cannot append to a gzip-compressed archive, so extract the
+        # archive hls4ml already wrote, add the missing files, and repack it.
+        extract_dir = Path(tmpdir) / "archive"
+        extract_dir.mkdir()
+        with tarfile.open(model_graph_path, mode="r:gz") as archive:
+            archive.extractall(extract_dir)
+        for member_name, data in staged.items():
+            (extract_dir / member_name).write_bytes(data)
+        with tarfile.open(model_graph_path, mode="w:gz") as archive:
+            archive.add(extract_dir, recursive=True, arcname="")
+
+
+def verify_saved_model_graph(model_graph_path: Path) -> None:
+    """Confirm a saved .fml embeds its testbench files and reloads normally."""
+    names = _fml_member_names(model_graph_path)
+    for member_name in ("input_data_tb.npy", "output_data_tb.npy"):
+        if member_name not in names:
+            raise RuntimeError(
+                f"{model_graph_path} is missing expected archive member: {member_name}"
+            )
+    with tempfile.TemporaryDirectory(prefix="fml_verify_") as tmpdir:
+        hls4ml.converters.load_saved_model(model_graph_path, output_dir=Path(tmpdir))
+
+
+def save_model_graph(hls_model, model_graph_path: Path) -> None:
+    """Save a ModelGraph, then work around hls4ml's testbench-embedding bug."""
+    model_graph_path = Path(model_graph_path)
+    hls_model.save(model_graph_path)
+    embed_testbench_data(model_graph_path)
+    verify_saved_model_graph(model_graph_path)
 
 
 def load_testbench_data(path: Path) -> np.ndarray:
@@ -662,7 +746,7 @@ def optimize_fifos_after_synth() -> int:
 
     native_depths = output_dir / "fifo_depths.json"
     write_fifo_depth_artifact(native_depths, output_dir / "fifo_depth.json")
-    hls_model.save(model_graph_path)
+    save_model_graph(hls_model, model_graph_path)
 
     writer = hls_model.config.backend.writer
     hls_work_dir = Path(writer.get_vitis_hls_dir(hls_model)).resolve()
@@ -1014,7 +1098,7 @@ def main() -> int:
             use_validation_testbench_data(
                 hls_model, fifo_input_path, fifo_reference_path
             )
-            hls_model.save(Path(MODEL_GRAPH_FILE))
+            save_model_graph(hls_model, Path(MODEL_GRAPH_FILE))
             write_csim_metadata(
                 stage1_artifacts / "csim_metadata.json",
                 model=model_stem,

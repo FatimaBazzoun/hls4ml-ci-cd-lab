@@ -282,9 +282,6 @@ class VitisContinuationTests(unittest.TestCase):
                         encoding="utf-8",
                     )
 
-                def save(self, path):
-                    calls.append(("save", path))
-
             graph = FakeModelGraph()
             previous = Path.cwd()
             os.chdir(root)
@@ -309,11 +306,14 @@ class VitisContinuationTests(unittest.TestCase):
                     hls4ml_build, "load_qmodel"
                 ) as load_keras, mock.patch.object(
                     hls4ml_build.hls4ml.converters, "convert_from_keras_model"
-                ) as convert:
+                ) as convert, mock.patch.object(
+                    hls4ml_build, "save_model_graph"
+                ) as save_model_graph:
                     self.assertEqual(hls4ml_build.optimize_fifos_after_synth(), 0)
                     load_saved.assert_called_once_with(model_graph, output_dir=root)
                     load_keras.assert_not_called()
                     convert.assert_not_called()
+                    save_model_graph.assert_called_once_with(graph, model_graph)
                     self.assertEqual(
                         preserve.call_args.kwargs["report_label"], "post_fifo"
                     )

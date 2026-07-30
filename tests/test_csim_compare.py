@@ -272,7 +272,6 @@ class CsimComparisonTests(unittest.TestCase):
                         prepare_sim_config_file=lambda *args: None,
                     ),
                 )
-                self.saved_path = None
 
             def compile(self) -> None:
                 tb_data = self.output_dir / "tb_data"
@@ -294,11 +293,6 @@ class CsimComparisonTests(unittest.TestCase):
                     (self.output_dir / config_name).write_text(
                         "syn.top=model_project_axi_stream\n", encoding="utf-8"
                     )
-
-            def save(self, path: Path) -> None:
-                self.saved_path = path
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b"serialized ModelGraph")
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -368,8 +362,13 @@ class CsimComparisonTests(unittest.TestCase):
                     hls4ml_build,
                     "parse_and_preserve",
                     return_value={"source_report": str(report)},
-                ):
+                ), mock.patch.object(
+                    hls4ml_build, "save_model_graph"
+                ) as save_model_graph:
                     self.assertEqual(hls4ml_build.main(), 0)
+                    save_model_graph.assert_called_once_with(
+                        converted_model, Path("stage1_artifacts/model_graph.fml")
+                    )
             finally:
                 os.chdir(previous)
 
@@ -392,9 +391,6 @@ class CsimComparisonTests(unittest.TestCase):
             self.assertEqual(
                 Path(converted_model.config.config["OutputPredictions"]).name,
                 "fifo_profile_predictions.npy",
-            )
-            self.assertEqual(
-                converted_model.saved_path, Path("stage1_artifacts/model_graph.fml")
             )
             downstream_inputs = np.loadtxt(
                 converted_model.output_dir / "tb_data/tb_input_features.dat", ndmin=2
