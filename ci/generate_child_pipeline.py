@@ -14,7 +14,8 @@ CSIM_CMD = (
 )
 CSYNTH_CMD = "python3 -u ../../hls4ml_build.py --csynth-from-csim"
 FIFO_OPT_CMD = "python3 -u ../../hls4ml_build.py --fifo-opt-after-synth"
-COSIM_IMPLEMENTATION_CMD = "python3 -u ../../hls4ml_build.py --continue-after-synth"
+PACKAGE_COSIM_CMD = "python3 -u ../../hls4ml_build.py --package-cosim-after-synth"
+IMPLEMENTATION_CMD = "python3 -u ../../hls4ml_build.py --implement-after-cosim"
 
 
 def slug(value: str) -> str:
@@ -45,7 +46,8 @@ def main() -> None:
             "  - csim",
             "  - csynth",
             "  - fifo_opt",
-            "  - cosim_implementation",
+            "  - cosim",
+            "  - implementation",
             "  - compare",
             "  - hil",
             "  - results",
@@ -53,7 +55,7 @@ def main() -> None:
         ]
     )
 
-    all_cosim_implementation_jobs: list[str] = []
+    all_implementation_jobs: list[str] = []
 
     for model_path in models:
         model_stub = Path(model_path).stem
@@ -61,8 +63,9 @@ def main() -> None:
         csim_job = f"csim_{model_slug}"
         csynth_job = f"csynth_{model_slug}"
         fifo_opt_job = f"fifo_opt_{model_slug}"
-        cosim_implementation_job = f"cosim_implementation_{model_slug}"
-        all_cosim_implementation_jobs.append(cosim_implementation_job)
+        cosim_job = f"cosim_{model_slug}"
+        implementation_job = f"implementation_{model_slug}"
+        all_implementation_jobs.append(implementation_job)
         model_filename = Path(model_path).name
         project_dir = f"hls4ml_project_{model_stub}_unified"
         max_stem_len = 18 - len("_project")
@@ -234,8 +237,8 @@ def main() -> None:
         lines.append(f"      - results/{model_stub}/")
         lines.append("")
 
-        lines.append(f"{cosim_implementation_job}:")
-        lines.append("  stage: cosim_implementation")
+        lines.append(f"{cosim_job}:")
+        lines.append("  stage: cosim")
         lines.append(f"  image: {VITIS_IMAGE}")
         lines.append("  tags:")
         lines.append("    - ${HLS4ML_RUNNER_TAG}")
@@ -252,7 +255,60 @@ def main() -> None:
         lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
         lines.append(f"    - cd {shlex.quote(run_dir)}")
         lines.append("    - conda activate hls4ml-base")
-        lines.append(f"    - {COSIM_IMPLEMENTATION_CMD}")
+        lines.append(f"    - {PACKAGE_COSIM_CMD}")
+        lines.append("  artifacts:")
+        lines.append("    when: always")
+        lines.append("    expire_in: 2 days")
+        lines.append("    paths:")
+        # Source-level state implementation_<model> needs to restore and
+        # continue from - the same category of files csynth_job already
+        # hands to fifo_opt_job. No Vivado run-directory binaries: package
+        # writes the .xo into vitis_unified_project/, which is included
+        # here, but _x/ (created by link_system.sh) does not exist yet.
+        lines.append(f"      - results/{model_stub}/model_info.json")
+        lines.append(f"      - results/{model_stub}/stage1_artifacts/build_metadata.json")
+        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config.cfg")
+        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config_csim.cfg")
+        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config_cosim.cfg")
+        lines.append(f"      - results/{model_stub}/{project_dir}/firmware/")
+        lines.append(f"      - results/{model_stub}/{project_dir}/myproject_test.cpp")
+        lines.append(f"      - results/{model_stub}/{project_dir}/tb_data/")
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/*/vitis-comp.json"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/*/vitis_unified_project/"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/system_link/link_system.sh"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/system_link/link_system.cfg"
+        )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/vitis_workspace/zcu102/tcl_scripts/"
+        )
+        lines.append("")
+
+        lines.append(f"{implementation_job}:")
+        lines.append("  stage: implementation")
+        lines.append(f"  image: {VITIS_IMAGE}")
+        lines.append("  tags:")
+        lines.append("    - ${HLS4ML_RUNNER_TAG}")
+        lines.append("  allow_failure: true")
+        lines.append("  needs:")
+        lines.append("    - pipeline: $PARENT_PIPELINE_ID")
+        lines.append("      job: check")
+        lines.append("      artifacts: true")
+        lines.append(f"    - job: {cosim_job}")
+        lines.append("      artifacts: true")
+        lines.append("  script:")
+        lines.append("    - set -euo pipefail")
+        lines.append("    - source /opt/conda/etc/profile.d/conda.sh")
+        lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
+        lines.append(f"    - cd {shlex.quote(run_dir)}")
+        lines.append("    - conda activate hls4ml-base")
+        lines.append(f"    - {IMPLEMENTATION_CMD}")
         lines.append("  after_script:")
         lines.append("    - set -euo pipefail")
         lines.append(f"    - run_dir={shlex.quote(run_dir)}")
@@ -266,6 +322,8 @@ def main() -> None:
             "|| echo \"WARNING: Stage 3 report parsing failed; see output above.\"'"
         )
         lines.append(f"    - project_dir={shlex.quote(project_dir)}")
+        # runme.log only exists here: it's written by v++ -l inside this
+        # job's own link_system.sh run, never by cosim_<model>.
         lines.append(
             '    - impl_run_dir="$project_dir/vitis_workspace/system_link/_x/'
             'link/vivado/vpl/prj/prj.runs/impl_1"'
@@ -302,7 +360,7 @@ def main() -> None:
             "  needs:",
         ]
     )
-    for job in all_cosim_implementation_jobs:
+    for job in all_implementation_jobs:
         lines.append("    - job: " + job)
         lines.append("      optional: true")
     lines.extend(

@@ -50,7 +50,8 @@ class PipelineGenerationTests(unittest.TestCase):
                 "csim",
                 "csynth",
                 "fifo_opt",
-                "cosim_implementation",
+                "cosim",
+                "implementation",
                 "compare",
                 "hil",
                 "results",
@@ -61,14 +62,18 @@ class PipelineGenerationTests(unittest.TestCase):
             csim = pipeline[f"csim_{stub}"]
             csynth = pipeline[f"csynth_{stub}"]
             fifo_opt = pipeline[f"fifo_opt_{stub}"]
-            cosim_implementation = pipeline[f"cosim_implementation_{stub}"]
+            cosim = pipeline[f"cosim_{stub}"]
+            implementation = pipeline[f"implementation_{stub}"]
             self.assertEqual(csim["stage"], "csim")
             self.assertEqual(csynth["stage"], "csynth")
             self.assertEqual(fifo_opt["stage"], "fifo_opt")
-            self.assertEqual(cosim_implementation["stage"], "cosim_implementation")
+            self.assertEqual(cosim["stage"], "cosim")
+            self.assertEqual(implementation["stage"], "implementation")
             self.assertEqual(csim["artifacts"]["expire_in"], "2 days")
             self.assertEqual(csynth["artifacts"]["expire_in"], "2 days")
             self.assertEqual(fifo_opt["artifacts"]["expire_in"], "2 days")
+            self.assertEqual(cosim["artifacts"]["expire_in"], "2 days")
+            self.assertEqual(implementation["artifacts"]["expire_in"], "2 days")
             self.assertEqual(
                 csim["needs"],
                 [
@@ -102,7 +107,7 @@ class PipelineGenerationTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(
-                cosim_implementation["needs"],
+                cosim["needs"],
                 [
                     {
                         "pipeline": "$PARENT_PIPELINE_ID",
@@ -110,6 +115,17 @@ class PipelineGenerationTests(unittest.TestCase):
                         "artifacts": True,
                     },
                     {"job": f"fifo_opt_{stub}", "artifacts": True},
+                ],
+            )
+            self.assertEqual(
+                implementation["needs"],
+                [
+                    {
+                        "pipeline": "$PARENT_PIPELINE_ID",
+                        "job": "check",
+                        "artifacts": True,
+                    },
+                    {"job": f"cosim_{stub}", "artifacts": True},
                 ],
             )
             project_assignment = next(
@@ -127,7 +143,8 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertIn("csim_a_model_v2", pipeline)
         self.assertIn("csynth_a_model_v2", pipeline)
         self.assertIn("fifo_opt_a_model_v2", pipeline)
-        self.assertIn("cosim_implementation_a_model_v2", pipeline)
+        self.assertIn("cosim_a_model_v2", pipeline)
+        self.assertIn("implementation_a_model_v2", pipeline)
 
     def test_csim_flags_and_artifacts(self) -> None:
         text, pipeline = self.generate(["models/example.h5"])
@@ -237,8 +254,9 @@ class PipelineGenerationTests(unittest.TestCase):
         _, pipeline = self.generate(["models/example.h5"])
         csim_script = "\n".join(pipeline["csim_example"]["script"])
         csynth_script = "\n".join(pipeline["csynth_example"]["script"])
-        cosim_implementation_script = "\n".join(
-            pipeline["cosim_implementation_example"]["script"]
+        cosim_script = "\n".join(pipeline["cosim_example"]["script"])
+        implementation_script = "\n".join(
+            pipeline["implementation_example"]["script"]
         )
         self.assertIn(
             'python3 -u ../../hls4ml_build.py --csim '
@@ -248,8 +266,12 @@ class PipelineGenerationTests(unittest.TestCase):
         )
         self.assertIn("--csynth-from-csim", csynth_script)
         self.assertIn(
-            "python3 -u ../../hls4ml_build.py --continue-after-synth",
-            cosim_implementation_script,
+            "python3 -u ../../hls4ml_build.py --package-cosim-after-synth",
+            cosim_script,
+        )
+        self.assertIn(
+            "python3 -u ../../hls4ml_build.py --implement-after-cosim",
+            implementation_script,
         )
 
         build_source = BUILD_SCRIPT.read_text(encoding="utf-8")
@@ -317,10 +339,15 @@ class PipelineGenerationTests(unittest.TestCase):
                     for job in pipeline.values()
                     if isinstance(job, dict) and job.get("stage") == "csynth"
                 )
-                cosim_implementation = next(
+                cosim = next(
                     job
                     for job in pipeline.values()
-                    if isinstance(job, dict) and job.get("stage") == "cosim_implementation"
+                    if isinstance(job, dict) and job.get("stage") == "cosim"
+                )
+                implementation = next(
+                    job
+                    for job in pipeline.values()
+                    if isinstance(job, dict) and job.get("stage") == "implementation"
                 )
                 full_script = root / "generated-csim.sh"
                 full_script.write_text(
@@ -387,13 +414,19 @@ class PipelineGenerationTests(unittest.TestCase):
                 csynth_cd = next(
                     command for command in csynth["script"] if command.startswith("cd ")
                 )
-                cosim_implementation_cd = next(
+                cosim_cd = next(
                     command
-                    for command in cosim_implementation["script"]
+                    for command in cosim["script"]
+                    if command.startswith("cd ")
+                )
+                implementation_cd = next(
+                    command
+                    for command in implementation["script"]
                     if command.startswith("cd ")
                 )
                 self.assertEqual(shlex.split(csynth_cd), ["cd", run_dir])
-                self.assertEqual(shlex.split(cosim_implementation_cd), ["cd", run_dir])
+                self.assertEqual(shlex.split(cosim_cd), ["cd", run_dir])
+                self.assertEqual(shlex.split(implementation_cd), ["cd", run_dir])
 
                 intended_project = root / project_dir
                 intended_project.mkdir(parents=True)
@@ -448,14 +481,14 @@ class PipelineGenerationTests(unittest.TestCase):
             ],
         )
 
-    def test_build_continues_without_synthesis(self) -> None:
+    def test_cosim_packages_and_cosimulates(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
-        job = pipeline["cosim_implementation_example"]
+        job = pipeline["cosim_example"]
         command_text = "\n".join(job["script"])
-        self.assertIn("--continue-after-synth", command_text)
+        self.assertIn("--package-cosim-after-synth", command_text)
         self.assertNotIn("--synth", command_text)
         self.assertNotIn("--csim", command_text)
-        self.assertNotIn("--cosim", command_text)
+        self.assertNotIn("--implement-after-cosim", command_text)
         self.assertNotIn("model_metadata.py", command_text)
         self.assertEqual(
             job["needs"],
@@ -466,6 +499,32 @@ class PipelineGenerationTests(unittest.TestCase):
                     "artifacts": True,
                 },
                 {"job": "fifo_opt_example", "artifacts": True},
+            ],
+        )
+        self.assertIn(
+            "tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/",
+            job["script"],
+        )
+        self.assertNotIn("after_script", job)
+
+    def test_implementation_runs_after_cosim(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        job = pipeline["implementation_example"]
+        command_text = "\n".join(job["script"])
+        self.assertIn("--implement-after-cosim", command_text)
+        self.assertNotIn("--synth", command_text)
+        self.assertNotIn("--csim", command_text)
+        self.assertNotIn("--package-cosim-after-synth", command_text)
+        self.assertNotIn("model_metadata.py", command_text)
+        self.assertEqual(
+            job["needs"],
+            [
+                {
+                    "pipeline": "$PARENT_PIPELINE_ID",
+                    "job": "check",
+                    "artifacts": True,
+                },
+                {"job": "cosim_example", "artifacts": True},
             ],
         )
         self.assertIn(
@@ -513,7 +572,7 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertIn("render_results", pipeline)
         self.assertEqual(
             pipeline["compare_models"]["needs"],
-            [{"job": "cosim_implementation_example", "optional": True}],
+            [{"job": "implementation_example", "optional": True}],
         )
         self.assertEqual(
             pipeline["hil_run"]["script"], ["python3 ci/hil_run.py"]
@@ -521,6 +580,51 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertIn(
             "python3 ci/render_dashboard.py",
             pipeline["render_results"]["script"][0],
+        )
+
+    def test_cosim_allowlist_covers_everything_implementation_restores(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        cosim_paths = pipeline["cosim_example"]["artifacts"]["paths"]
+        project = "results/example/hls4ml_project_example_unified"
+        # Mirrors validate_continuation_project()'s required paths plus the
+        # build_metadata.json load_build_metadata() reads - everything
+        # implement_after_cosim() needs to restore before it can run.
+        required = {
+            "results/example/stage1_artifacts/build_metadata.json",
+            f"{project}/hls_kernel_config.cfg",
+            f"{project}/hls_kernel_config_csim.cfg",
+            f"{project}/hls_kernel_config_cosim.cfg",
+            f"{project}/firmware/",
+            f"{project}/myproject_test.cpp",
+            f"{project}/tb_data/",
+            f"{project}/vitis_workspace/*/vitis-comp.json",
+            f"{project}/vitis_workspace/*/vitis_unified_project/",
+            f"{project}/vitis_workspace/system_link/link_system.sh",
+            f"{project}/vitis_workspace/system_link/link_system.cfg",
+            f"{project}/vitis_workspace/zcu102/tcl_scripts/",
+        }
+        self.assertTrue(required.issubset(cosim_paths))
+
+    def test_cosim_and_implementation_allowlists_are_distinct(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        cosim_paths = set(pipeline["cosim_example"]["artifacts"]["paths"])
+        implementation_paths = set(pipeline["implementation_example"]["artifacts"]["paths"])
+        self.assertNotEqual(cosim_paths, implementation_paths)
+        # implementation_<model> is the only job that has run link_system.sh,
+        # so none of its Vivado-produced deliverables should already be
+        # sitting in cosim_<model>'s handoff.
+        implementation_only_paths = (
+            "export/system.bit",
+            "export/system.hwh",
+            "export/axi_stream_driver.py",
+            "final_reports/",
+        )
+        self.assertFalse(
+            any(
+                path.endswith(suffix)
+                for path in cosim_paths
+                for suffix in implementation_only_paths
+            )
         )
 
 
