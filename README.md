@@ -117,9 +117,14 @@ The default build uses:
 | AXI mode | `axi_stream` |
 | Build command | `--synth --cosim --export --bitfile` |
 
-The base environment installs hls4ml from
-`gflengas/hls4ml.git@fix-link-system-error-handling`. Precision and reuse
-settings are applied in `hls4ml_build.py`.
+The base environment installs hls4ml from the VitisUnified-branch fork
+revision
+`FatimaBazzoun/hls4ml.git@18d8bc114c4545426c827e1fc5af1190b3ef5022`
+(branch `fatima-vitisunified-serialization-fix`). This revision fixes
+serialization of configured input data and output predictions in saved
+model archives while keeping the VitisUnified backend this project
+depends on. Pinning the commit keeps CI runs reproducible. Precision and
+reuse settings are applied in `hls4ml_build.py`.
 
 ## CI/CD Flow
 

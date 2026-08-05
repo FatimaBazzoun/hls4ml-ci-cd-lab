@@ -19,4 +19,8 @@ dependencies:
     - "tensorflow==2.13.*"
     - qkeras
     - pyparsing
-    - "git+https://github.com/gflengas/hls4ml.git@fix-link-system-error-handling"
+    # Pin the VitisUnified-branch fork revision that fixes testbench-data
+    # serialization. Not fix-testbench-data-serialization @ 0c883daf: that
+    # one is based on hls4ml mainline and has no VitisUnified backend at
+    # all, so it would break every build job.
+    - "git+https://github.com/FatimaBazzoun/hls4ml.git@18d8bc114c4545426c827e1fc5af1190b3ef5022"

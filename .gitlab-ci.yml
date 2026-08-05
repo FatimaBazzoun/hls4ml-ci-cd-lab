@@ -84,7 +84,10 @@ check:
         tar -czf ci_artifacts/base_env.tar.gz -C /opt/conda/envs "$BASE_ENV"
       fi
   cache:
-    key: hls4ml-check
+    key:
+      files:
+        - envs/environment-base.yml
+      prefix: hls4ml-check
     paths:
       - ci_artifacts/base_env.tar.gz
     policy: pull-push
