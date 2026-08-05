@@ -257,6 +257,14 @@ def main() -> None:
         lines.append("    - set -euo pipefail")
         lines.append(f"    - run_dir={shlex.quote(run_dir)}")
         lines.append('    - cd "$run_dir"')
+        # Reads only final_reports/, which link_system.sh already populated
+        # during the main script step, so this is independent of the _x/
+        # cleanup below; it still runs first, and its failure is swallowed
+        # (not `set -e` fatal), so a parsing bug can never skip that cleanup.
+        lines.append(
+            "    - 'python3 ../../ci/parse_impl_report.py --model-dir \"$(pwd)\" "
+            "|| echo \"WARNING: Stage 3 report parsing failed; see output above.\"'"
+        )
         lines.append(f"    - project_dir={shlex.quote(project_dir)}")
         lines.append(
             '    - impl_run_dir="$project_dir/vitis_workspace/system_link/_x/'
@@ -281,6 +289,7 @@ def main() -> None:
             f"      - results/{model_stub}/{project_dir}/export/axi_stream_driver.py"
         )
         lines.append(f"      - results/{model_stub}/{project_dir}/final_reports/")
+        lines.append(f"      - results/{model_stub}/reports/{model_stub}_impl_report.json")
         lines.append("")
 
     lines.extend(
