@@ -97,6 +97,8 @@ def parse_utilization(util_path: Path) -> dict[str, str]:
         parts = [part.strip() for part in line.strip().strip("|").split("|")]
         if len(parts) < 11:
             break
+        # This hierarchy-by-instance table has no per-row Util% column, so
+        # no percentage fields can be derived from it.
         return {
             "impl_lut": extract_number(parts[2]),
             "impl_ff": extract_number(parts[6]),
@@ -109,23 +111,28 @@ def parse_utilization(util_path: Path) -> dict[str, str]:
     summary = {}
 
     patterns = {
-        r"^\|\s*CLB LUTs\s*\|": "impl_lut",
-        r"^\|\s*CLB Registers\s*\|": "impl_ff",
-        r"^\|\s*RAMB36/FIFO": "impl_bram36",
-        r"^\|\s*RAMB18\s*\|": "impl_bram18",
-        r"^\|\s*DSPs\s*\|": "impl_dsp",
-        r"^\|\s*URAM\s*\|": "impl_uram",
-        r"^\|\s*URAMs\s*\|": "impl_uram",
+        r"^\|\s*CLB LUTs\s*\|": ("impl_lut", "impl_lut_pct"),
+        r"^\|\s*CLB Registers\s*\|": ("impl_ff", "impl_ff_pct"),
+        r"^\|\s*RAMB36/FIFO": ("impl_bram36", "impl_bram36_pct"),
+        r"^\|\s*RAMB18\s*\|": ("impl_bram18", "impl_bram18_pct"),
+        r"^\|\s*DSPs\s*\|": ("impl_dsp", "impl_dsp_pct"),
+        r"^\|\s*URAM\s*\|": ("impl_uram", "impl_uram_pct"),
+        r"^\|\s*URAMs\s*\|": ("impl_uram", "impl_uram_pct"),
     }
 
     for line in lines:
-        for pattern, field in patterns.items():
+        for pattern, (field, pct_field) in patterns.items():
             if re.search(pattern, line):
                 parts = [part.strip() for part in line.strip().strip("|").split("|")]
                 if len(parts) >= 2:
                     value = extract_number(parts[1])
                     if value != "N/A":
                         summary[field] = value
+                # These Vivado "Site Type" tables always end with a Util% column.
+                if len(parts) > 2:
+                    pct_value = extract_number(parts[-1])
+                    if pct_value != "N/A":
+                        summary[pct_field] = pct_value
                 break
 
     if summary:
@@ -180,6 +187,26 @@ def parse_timing_summary(timing_path: Path) -> dict[str, str]:
             }
 
     raise ValueError(f"Failed to parse timing summary in {timing_path}")
+
+
+def is_timing_met(wns_ns: str) -> bool | None:
+    """Return whether the routed design met timing.
+
+    Args:
+        wns_ns: Worst negative slack in nanoseconds, as returned by
+            ``parse_timing_summary``.
+
+    Returns:
+        True when the slack is non-negative, False when it is negative, or
+        ``None`` when ``wns_ns`` is missing or not a number (matching
+        ``extract_number``'s handling of unparseable values).
+    """
+    if not wns_ns:
+        return None
+    try:
+        return float(wns_ns) >= 0
+    except ValueError:
+        return None
 
 
 def parse_power_summary(power_path: Path) -> dict[str, str]:
@@ -311,6 +338,9 @@ def main() -> None:
         update_if_present(metrics, model_info, parse_model_info)
         update_if_present(metrics, hls_compile_rpt, parse_hls_compile_report)
         update_if_present(metrics, cosim_rpt, parse_rtl_cosim)
+
+        if "wns_ns" in metrics:
+            metrics["timing_met"] = is_timing_met(metrics["wns_ns"])
 
         artifacts_root = Path("ci_artifacts") / model_name
         artifacts_root.mkdir(parents=True, exist_ok=True)
