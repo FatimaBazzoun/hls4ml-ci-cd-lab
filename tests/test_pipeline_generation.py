@@ -565,6 +565,32 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertTrue(all('"$profiling_dir"' in line for line in cleanup))
         self.assertNotIn("*.log", command_text)
 
+    def test_cosim_job_prunes_simulation_scratch(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        job = pipeline["cosim_example"]
+        # cosim_<model> runs RTL cosim the same way fifo_opt_<model> does
+        # internally for FIFO profiling, so it produces the same simulation
+        # scratch under vitis_unified_project/hls/ - vitis_unified_project/
+        # itself is artifacted wholesale (it's where the packaged .xo the
+        # next job needs lives), so this scratch must be pruned before
+        # artifact collection or it goes wholesale too.
+        self.assertIn(
+            "profiling_dir=hls4ml_project_example_unified/vitis_workspace/"
+            "example_project/vitis_unified_project/hls",
+            job["script"],
+        )
+        cleanup = [
+            line for line in job["script"] if line.startswith('find "$profiling_dir"')
+        ]
+        self.assertEqual(len(cleanup), 2)
+        self.assertIn("*.vcd", cleanup[0])
+        self.assertIn("*.wdb", cleanup[0])
+        self.assertIn("*.wcfg", cleanup[0])
+        self.assertIn(".Xil", cleanup[1])
+        self.assertIn("xsim.dir", cleanup[1])
+        self.assertIn("tmp.cache", cleanup[1])
+        self.assertTrue(all('"$profiling_dir"' in line for line in cleanup))
+
     def test_downstream_full_flow_jobs_are_reachable(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
         self.assertIn("compare_models", pipeline)

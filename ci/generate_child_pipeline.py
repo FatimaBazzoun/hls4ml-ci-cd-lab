@@ -256,6 +256,19 @@ def main() -> None:
         lines.append(f"    - cd {shlex.quote(run_dir)}")
         lines.append("    - conda activate hls4ml-base")
         lines.append(f"    - {PACKAGE_COSIM_CMD}")
+        lines.append(f"    - project_dir={shlex.quote(project_dir)}")
+        lines.append('    - test -d "$project_dir"')
+        lines.append(f"    - profiling_dir={shlex.quote(profiling_dir)}")
+        lines.append('    - test -d "$profiling_dir"')
+        lines.append(
+            "    - find \"$profiling_dir\" -type f "
+            "\\( -name '*.vcd' -o -name '*.wdb' -o -name '*.wcfg' \\) -delete"
+        )
+        lines.append(
+            "    - find \"$profiling_dir\" -type d "
+            "\\( -name '.Xil' -o -name 'xsim.dir' -o -name tmp.cache \\) "
+            "-prune -exec rm -rf -- {} +"
+        )
         lines.append("  artifacts:")
         lines.append("    when: always")
         lines.append("    expire_in: 2 days")
