@@ -1,11 +1,14 @@
-"""Real filesystem/hls4ml round-trip coverage for the .fml write-side workaround.
+"""Real filesystem/hls4ml round-trip coverage for .fml testbench embedding.
 
-hls4ml's own serialize_model() has a bug: it looks up InputData/OutputPredictions
-one dict level too shallow, so ModelGraph.save() silently omits the embedded
-testbench .npy files from the .fml archive it writes. hls4ml_build.py works
-around this at the write side (embed_testbench_data / verify_saved_model_graph /
-save_model_graph). These tests exercise that workaround against real Keras
-models, real hls4ml ModelGraph objects, and real .fml archives -- no mocks.
+hls4ml's own serialize_model() used to have a bug: it looked up
+InputData/OutputPredictions one dict level too shallow, so ModelGraph.save()
+silently omitted the embedded testbench .npy files from the .fml archive it
+wrote. That's now fixed upstream (see envs/environment-base.yml's pinned
+hls4ml revision), so hls4ml_build.py no longer patches saved archives itself
+- save_model_graph() just saves and then verify_saved_model_graph() checks
+the result, as a regression guard rather than a workaround. These tests
+exercise that against real Keras models, real hls4ml ModelGraph objects,
+and real .fml archives -- no mocks.
 """
 
 from __future__ import annotations
@@ -23,14 +26,8 @@ import hls4ml_build
 
 
 class FmlWorkaroundTests(unittest.TestCase):
-    def _build_model_graph(
-        self,
-        work_dir: Path,
-        *,
-        input_data: Path | None = None,
-        output_predictions: Path | None = None,
-    ):
-        """Build a tiny real Keras/hls4ml ModelGraph for .fml workaround tests."""
+    def _build_model_graph(self, work_dir: Path):
+        """Build a tiny real Keras/hls4ml ModelGraph for .fml tests."""
         keras_model = keras.Sequential(
             [
                 keras.layers.Input(shape=(4,)),
@@ -46,10 +43,6 @@ class FmlWorkaroundTests(unittest.TestCase):
             output_dir=str(work_dir / "hls_prj"),
             backend="Vivado",
         )
-        if input_data is not None:
-            hls_model.config.config["InputData"] = str(input_data)
-        if output_predictions is not None:
-            hls_model.config.config["OutputPredictions"] = str(output_predictions)
         return keras_model, hls_model
 
     def _make_testbench_files(self, work_dir: Path, keras_model) -> tuple[Path, Path]:
@@ -112,54 +105,6 @@ class FmlWorkaroundTests(unittest.TestCase):
             np.testing.assert_array_equal(
                 np.load(reloaded.config.config["OutputPredictions"]), np.load(output_path)
             )
-
-    def test_embed_testbench_data_is_idempotent(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fml_idem_") as directory:
-            work_dir = Path(directory)
-            keras_model, hls_model = self._build_model_graph(work_dir)
-            input_path, output_path = self._make_testbench_files(work_dir, keras_model)
-            hls4ml_build.use_validation_testbench_data(hls_model, input_path, output_path)
-
-            fml_path = work_dir / "model_graph.fml"
-            hls_model.save(fml_path)
-
-            hls4ml_build.embed_testbench_data(fml_path)
-            with tarfile.open(fml_path, mode="r:gz") as archive:
-                names_after_first = sorted(member.name for member in archive.getmembers())
-
-            hls4ml_build.embed_testbench_data(fml_path)
-            with tarfile.open(fml_path, mode="r:gz") as archive:
-                names_after_second = sorted(member.name for member in archive.getmembers())
-
-            self.assertEqual(names_after_first, names_after_second)
-
-    def test_missing_source_file_fails_clearly(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fml_missing_") as directory:
-            work_dir = Path(directory)
-            _, hls_model = self._build_model_graph(
-                work_dir,
-                input_data=work_dir / "does_not_exist_input.npy",
-                output_predictions=work_dir / "does_not_exist_output.npy",
-            )
-
-            fml_path = work_dir / "model_graph.fml"
-            hls_model.save(fml_path)
-
-            with self.assertRaises(FileNotFoundError):
-                hls4ml_build.embed_testbench_data(fml_path)
-
-    def test_raw_unpatched_archive_fails_verification(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="fml_rawverify_") as directory:
-            work_dir = Path(directory)
-            keras_model, hls_model = self._build_model_graph(work_dir)
-            input_path, output_path = self._make_testbench_files(work_dir, keras_model)
-            hls4ml_build.use_validation_testbench_data(hls_model, input_path, output_path)
-
-            fml_path = work_dir / "model_graph.fml"
-            hls_model.save(fml_path)  # raw hls4ml save only, no workaround applied
-
-            with self.assertRaises(RuntimeError):
-                hls4ml_build.verify_saved_model_graph(fml_path)
 
 
 if __name__ == "__main__":
