@@ -91,6 +91,16 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Optimize FIFO depths on the serialized ModelGraph and rerun C synthesis",
     )
+    parser.add_argument(
+        "--package-cosim-after-synth",
+        action="store_true",
+        help="Package and RTL-cosimulate a restored, FIFO-optimized project",
+    )
+    parser.add_argument(
+        "--implement-after-cosim",
+        action="store_true",
+        help="Implement and produce a bitstream for a cosim-verified project",
+    )
     parser.add_argument("--csim", action="store_true", help="Run C simulation")
     parser.add_argument("--cosim", action="store_true", help="Run RTL co-simulation")
     parser.add_argument("--synth", action="store_true", help="Run synthesis")
@@ -795,8 +805,16 @@ def optimize_fifos_after_synth() -> int:
     return 0
 
 
-def continue_after_synth() -> int:
-    """Continue a restored Stage 1 project without conversion or synthesis."""
+def package_and_cosim_after_synth() -> int:
+    """Package and RTL-cosimulate a restored, FIFO-optimized project.
+
+    Split out of continue_after_synth() so a cosim failure - a common,
+    expected outcome - doesn't burn a job that would otherwise go on to
+    spend hours in link_system.sh. Hands off to implement_after_cosim()
+    the same way synthesize_after_csim() hands off downstream: by
+    rewriting build_metadata.json with a freshly confirmed csynth-report
+    fingerprint.
+    """
     run_dir = Path.cwd().resolve()
     metadata_path = run_dir / "stage1_artifacts/build_metadata.json"
     metadata = load_build_metadata(metadata_path)
@@ -818,7 +836,7 @@ def continue_after_synth() -> int:
     for path in generated_files:
         relocate_text_file(path, old_output_dir, output_dir)
 
-    hls_work_dir, _, linker_dir = validate_continuation_project(
+    hls_work_dir, _, _ = validate_continuation_project(
         output_dir, project_name, top
     )
     validate_testbench_data(
@@ -915,17 +933,95 @@ def continue_after_synth() -> int:
         report, expected_sha256, expected_mtime_ns, "STAGE2_AFTER_COSIM"
     )
 
+    workspace = output_dir / "vitis_workspace"
+    write_build_metadata(
+        metadata_path,
+        model=model,
+        output_dir=output_dir,
+        workspace=workspace,
+        project_name=project_name,
+        top=top,
+        csynth_report=report,
+    )
+    return 0
+
+
+def implement_after_cosim() -> int:
+    """Implement and produce a bitstream for a cosim-verified project.
+
+    Restores the project the same way every other continuation stage
+    does (relocate_text_file() + validate_continuation_project()), then
+    re-verifies the csynth-report fingerprint package_and_cosim_after_synth()
+    stamped into build_metadata.json before running link_system.sh, which
+    is a single v++ -l invocation doing synthesis, implementation, place
+    and route, and bitstream generation internally - there is no separate
+    bitstream step to split out further.
+    """
+    run_dir = Path.cwd().resolve()
+    metadata_path = run_dir / "stage1_artifacts/build_metadata.json"
+    metadata = load_build_metadata(metadata_path)
+    old_output_dir = Path(str(metadata["output_dir"]))
+    model = str(metadata["model"])
+    project_name = str(metadata["project_name"])
+    top = str(metadata["top"])
+    output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
+
+    if not output_dir.exists():
+        raise FileNotFoundError(f"Restored Stage 1 output directory not found: {output_dir}")
+
+    generated_files = [
+        output_dir / "hls_kernel_config.cfg",
+        output_dir / "hls_kernel_config_csim.cfg",
+        output_dir / "hls_kernel_config_cosim.cfg",
+        output_dir / f"vitis_workspace/{project_name}/vitis-comp.json",
+    ]
+    for path in generated_files:
+        relocate_text_file(path, old_output_dir, output_dir)
+
+    _, _, linker_dir = validate_continuation_project(output_dir, project_name, top)
+
+    report = Path(str(metadata["csynth_report"]))
+    try:
+        report = output_dir / report.relative_to(old_output_dir)
+    except ValueError:
+        report = run_dir / "stage1_artifacts/reports" / report.name
+    if not report.exists():
+        raise FileNotFoundError(f"Preserved C-synthesis report not found: {report}")
+
+    expected_sha256 = str(metadata["csynth_report_sha256"])
+    expected_mtime_ns = int(metadata["csynth_report_mtime_ns"])
+    verify_report_fingerprint(
+        report, expected_sha256, expected_mtime_ns, "STAGE3_BEFORE_IMPLEMENTATION"
+    )
+
     print("STAGE2_IMPLEMENTATION_START")
     run_command(["./link_system.sh"], linker_dir, "implementation and bitstream")
     print("STAGE2_IMPLEMENTATION_COMPLETE")
     return 0
 
 
+def continue_after_synth() -> int:
+    """Continue a restored Stage 1 project without conversion or synthesis.
+
+    Thin wrapper over package_and_cosim_after_synth() and
+    implement_after_cosim(), kept so the previous single-job local/CI path
+    still runs unchanged.
+    """
+    package_and_cosim_after_synth()
+    return implement_after_cosim()
+
+
 def main() -> int:
     """Convert and optionally build one model with the Vitis Unified backend."""
     args = parse_args()
 
-    if args.continue_after_synth or args.csynth_from_csim or args.fifo_opt_after_synth:
+    if (
+        args.continue_after_synth
+        or args.csynth_from_csim
+        or args.fifo_opt_after_synth
+        or args.package_cosim_after_synth
+        or args.implement_after_cosim
+    ):
         if any(
             (
                 args.model,
@@ -947,6 +1043,8 @@ def main() -> int:
                 args.continue_after_synth,
                 args.csynth_from_csim,
                 args.fifo_opt_after_synth,
+                args.package_cosim_after_synth,
+                args.implement_after_cosim,
             )
         ) > 1:
             raise SystemExit("Select only one restore-only mode.")
@@ -955,7 +1053,11 @@ def main() -> int:
                 return continue_after_synth()
             if args.csynth_from_csim:
                 return synthesize_after_csim()
-            return optimize_fifos_after_synth()
+            if args.fifo_opt_after_synth:
+                return optimize_fifos_after_synth()
+            if args.package_cosim_after_synth:
+                return package_and_cosim_after_synth()
+            return implement_after_cosim()
         except Exception as exc:
             print(f"\nError: {exc}")
             import traceback
