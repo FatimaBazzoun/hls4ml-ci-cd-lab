@@ -253,10 +253,6 @@ def report_paths(model_dir: Path) -> dict[str, Path | None]:
     project_dir = vitis_project_dir(model_dir)
     final_reports = project_dir / "final_reports"
     export_dir = project_dir / "export"
-    impl_run_dir = (
-        project_dir
-        / "vitis_workspace/system_link/_x/link/vivado/vpl/prj/prj.runs/impl_1"
-    )
 
     return {
         "util_rpt": final_reports / "impl_1_full_util_routed.rpt",
@@ -265,7 +261,10 @@ def report_paths(model_dir: Path) -> dict[str, Path | None]:
         ),
         "power_rpt": final_reports / "impl_1_power_routed.rpt",
         "cosim_rpt": final_reports / "hls_cosim.rpt",
-        "impl_runme_log": impl_run_dir / "runme.log",
+        # Relocated by the cosim_implementation job's after_script before it
+        # deletes vitis_workspace/system_link/_x/, which is where Vivado
+        # actually writes this log.
+        "impl_runme_log": final_reports / "impl_1_runme.log",
         "hls_compile_rpt": final_reports / "hls_compile.rpt",
         "model_info": model_dir / "model_info.json",
         "pynq_driver": export_dir / "axi_stream_driver.py",

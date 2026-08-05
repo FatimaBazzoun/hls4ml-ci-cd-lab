@@ -14,7 +14,7 @@ CSIM_CMD = (
 )
 CSYNTH_CMD = "python3 -u ../../hls4ml_build.py --csynth-from-csim"
 FIFO_OPT_CMD = "python3 -u ../../hls4ml_build.py --fifo-opt-after-synth"
-CONTINUE_CMD = "python3 -u ../../hls4ml_build.py --continue-after-synth"
+COSIM_IMPLEMENTATION_CMD = "python3 -u ../../hls4ml_build.py --continue-after-synth"
 
 
 def slug(value: str) -> str:
@@ -45,7 +45,7 @@ def main() -> None:
             "  - csim",
             "  - csynth",
             "  - fifo_opt",
-            "  - build",
+            "  - cosim_implementation",
             "  - compare",
             "  - hil",
             "  - results",
@@ -53,7 +53,7 @@ def main() -> None:
         ]
     )
 
-    all_build_jobs: list[str] = []
+    all_cosim_implementation_jobs: list[str] = []
 
     for model_path in models:
         model_stub = Path(model_path).stem
@@ -61,8 +61,8 @@ def main() -> None:
         csim_job = f"csim_{model_slug}"
         csynth_job = f"csynth_{model_slug}"
         fifo_opt_job = f"fifo_opt_{model_slug}"
-        build_job = f"build_{model_slug}"
-        all_build_jobs.append(build_job)
+        cosim_implementation_job = f"cosim_implementation_{model_slug}"
+        all_cosim_implementation_jobs.append(cosim_implementation_job)
         model_filename = Path(model_path).name
         project_dir = f"hls4ml_project_{model_stub}_unified"
         max_stem_len = 18 - len("_project")
@@ -234,8 +234,8 @@ def main() -> None:
         lines.append(f"      - results/{model_stub}/")
         lines.append("")
 
-        lines.append(f"{build_job}:")
-        lines.append("  stage: build")
+        lines.append(f"{cosim_implementation_job}:")
+        lines.append("  stage: cosim_implementation")
         lines.append(f"  image: {VITIS_IMAGE}")
         lines.append("  tags:")
         lines.append("    - ${HLS4ML_RUNNER_TAG}")
@@ -252,12 +252,35 @@ def main() -> None:
         lines.append("    - tar -xzf ci_artifacts/base_env.tar.gz -C /opt/conda/envs/")
         lines.append(f"    - cd {shlex.quote(run_dir)}")
         lines.append("    - conda activate hls4ml-base")
-        lines.append(f"    - {CONTINUE_CMD}")
+        lines.append(f"    - {COSIM_IMPLEMENTATION_CMD}")
+        lines.append("  after_script:")
+        lines.append("    - set -euo pipefail")
+        lines.append(f"    - run_dir={shlex.quote(run_dir)}")
+        lines.append('    - cd "$run_dir"')
+        lines.append(f"    - project_dir={shlex.quote(project_dir)}")
+        lines.append(
+            '    - impl_run_dir="$project_dir/vitis_workspace/system_link/_x/'
+            'link/vivado/vpl/prj/prj.runs/impl_1"'
+        )
+        lines.append('    - final_reports_dir="$project_dir/final_reports"')
+        lines.append(
+            '    - if [ -f "$impl_run_dir/runme.log" ]; then '
+            'mkdir -p "$final_reports_dir"; '
+            'cp -p "$impl_run_dir/runme.log" "$final_reports_dir/impl_1_runme.log"; '
+            "fi"
+        )
+        lines.append('    - rm -rf "$project_dir/vitis_workspace/system_link/_x"')
         lines.append("  artifacts:")
         lines.append("    when: always")
         lines.append("    expire_in: 2 days")
         lines.append("    paths:")
-        lines.append(f"      - results/{model_stub}/")
+        lines.append(f"      - results/{model_stub}/model_info.json")
+        lines.append(f"      - results/{model_stub}/{project_dir}/export/system.bit")
+        lines.append(f"      - results/{model_stub}/{project_dir}/export/system.hwh")
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/export/axi_stream_driver.py"
+        )
+        lines.append(f"      - results/{model_stub}/{project_dir}/final_reports/")
         lines.append("")
 
     lines.extend(
@@ -270,7 +293,7 @@ def main() -> None:
             "  needs:",
         ]
     )
-    for job in all_build_jobs:
+    for job in all_cosim_implementation_jobs:
         lines.append("    - job: " + job)
         lines.append("      optional: true")
     lines.extend(
