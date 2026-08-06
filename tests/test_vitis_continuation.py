@@ -39,13 +39,21 @@ class VitisContinuationTests(unittest.TestCase):
         (output / "export/axi_stream_driver.py").write_text(
             "# driver\n", encoding="utf-8"
         )
-        for name in ("tb_input_features.dat", "tb_output_predictions.dat"):
+        for name in (
+            "tb_input_features.dat",
+            "tb_output_predictions.dat",
+            "rtl_cosim_results.log",
+        ):
             (output / "tb_data" / name).write_text(
                 "".join(f"{index} {index + 1}\n" for index in range(5)),
                 encoding="utf-8",
             )
         report = hls_exec / f"{top}_csynth.xml"
         report.write_text("<profile/>\n", encoding="utf-8")
+        # Packaged by cosim_<model>'s "vitis-run --package" step; link_system.sh
+        # references it by a relative path (see hls4ml_build.py's
+        # implement_after_cosim()) and doesn't regenerate it.
+        (hls_exec / f"{top}.xo").write_bytes(b"xo")
         config = "\n".join(
             [
                 f"syn.file={old_output}/firmware/demo.cpp",
@@ -222,6 +230,35 @@ class VitisContinuationTests(unittest.TestCase):
                 (output / "vitis_workspace/demo_project/vitis-comp.json").read_text(
                     encoding="utf-8"
                 ),
+            )
+
+            # export/ must come out self-contained: the three tb_data test
+            # vectors carried forward plus a manifest asserting the driver's
+            # naming/shape/interrupt contract (see finalize_hil_export()).
+            for name in (
+                "tb_input_features.dat",
+                "tb_output_predictions.dat",
+                "rtl_cosim_results.log",
+            ):
+                self.assertEqual(
+                    (output / "export" / name).read_text(encoding="utf-8"),
+                    (output / "tb_data" / name).read_text(encoding="utf-8"),
+                )
+            manifest = json.loads(
+                (output / "export/hil_manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                manifest,
+                {
+                    "model_name": "demo",
+                    "x_shape": [5, 2],
+                    "y_shape": [5, 2],
+                    "dtype": "float32",
+                    "ip_instance_name": "demo_project_axi_stream_1",
+                    "bindto": "xilinx.com:hls:demo_project_axi_stream:1.0",
+                    "batch_size_register_offset": "0x10",
+                    "hls4ml_commit": hls4ml_build.pinned_hls4ml_commit(),
+                },
             )
 
     def test_full_stage1_testbench_cannot_reach_rtl_cosim(self) -> None:

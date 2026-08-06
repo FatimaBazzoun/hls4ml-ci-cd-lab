@@ -570,10 +570,10 @@ class PipelineGenerationTests(unittest.TestCase):
         job = pipeline["cosim_example"]
         # cosim_<model> runs RTL cosim the same way fifo_opt_<model> does
         # internally for FIFO profiling, so it produces the same simulation
-        # scratch under vitis_unified_project/hls/ - vitis_unified_project/
-        # itself is artifacted wholesale (it's where the packaged .xo the
-        # next job needs lives), so this scratch must be pruned before
-        # artifact collection or it goes wholesale too.
+        # scratch under vitis_unified_project/hls/. The curated
+        # artifacts:paths keep-list (COSIM_ARTIFACT_KEEP_GLOBS) already
+        # excludes this scratch from the upload; it's pruned from disk here
+        # too so it doesn't needlessly inflate the job's own workspace.
         self.assertIn(
             "profiling_dir=hls4ml_project_example_unified/vitis_workspace/"
             "example_project/vitis_unified_project/hls",
@@ -610,27 +610,37 @@ class PipelineGenerationTests(unittest.TestCase):
 
     def test_cosim_allowlist_covers_everything_implementation_restores(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
-        cosim_paths = pipeline["cosim_example"]["artifacts"]["paths"]
+        artifacts = pipeline["cosim_example"]["artifacts"]
+        cosim_paths = artifacts["paths"]
         project = "results/example/hls4ml_project_example_unified"
         # Mirrors validate_continuation_project()'s required paths plus the
         # build_metadata.json load_build_metadata() reads - everything
-        # implement_after_cosim() needs to restore before it can run.
+        # implement_after_cosim() needs to restore before it can run. The
+        # three hls_kernel_config*.cfg files are covered by "*.cfg" and
+        # link_system.sh/.cfg by the "vitis_workspace/system_link/" directory
+        # entry (see COSIM_ARTIFACT_KEEP_GLOBS).
         required = {
             "results/example/stage1_artifacts/build_metadata.json",
-            f"{project}/hls_kernel_config.cfg",
-            f"{project}/hls_kernel_config_csim.cfg",
-            f"{project}/hls_kernel_config_cosim.cfg",
+            f"{project}/*.cfg",
             f"{project}/firmware/",
             f"{project}/myproject_test.cpp",
             f"{project}/tb_data/",
+            f"{project}/vitis_workspace/system_link/",
             f"{project}/vitis_workspace/*/vitis-comp.json",
-            f"{project}/vitis_workspace/*/vitis_unified_project/",
-            f"{project}/vitis_workspace/system_link/link_system.sh",
-            f"{project}/vitis_workspace/system_link/link_system.cfg",
+            f"{project}/vitis_workspace/*/vitis_unified_project/*.xo",
             f"{project}/vitis_workspace/zcu102/tcl_scripts/",
-            f"{project}/export/axi_stream_driver.py",
+            f"{project}/export/",
         }
         self.assertTrue(required.issubset(cosim_paths))
+        # The old wholesale sweep is gone - it's what dragged ~245 MB of
+        # Vitis build scratch (.autopilot, sim/, impl/) into the artifact.
+        self.assertNotIn(
+            f"{project}/vitis_workspace/*/vitis_unified_project/", cosim_paths
+        )
+        self.assertIn(
+            f"{project}/vitis_workspace/*/vitis_unified_project/logs/*.backup.log",
+            artifacts["exclude"],
+        )
 
     def test_cosim_and_implementation_allowlists_are_distinct(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
@@ -639,10 +649,11 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertNotEqual(cosim_paths, implementation_paths)
         # implementation_<model> is the only job that has run link_system.sh,
         # so none of its Vivado-produced deliverables should already be
-        # sitting in cosim_<model>'s handoff. export/axi_stream_driver.py is
-        # excluded here: it's written at project-write time (before cosim
-        # even runs) and cosim_<model> must carry it forward so export/
-        # exists for link_system.sh to write system.bit/system.hwh into.
+        # sitting in cosim_<model>'s handoff. cosim_<model>'s "export/" entry
+        # only has axi_stream_driver.py under it at this stage - it's written
+        # at project-write time (before cosim even runs) and cosim_<model>
+        # must carry it forward so export/ exists for link_system.sh to
+        # write system.bit/system.hwh into.
         implementation_only_paths = (
             "export/system.bit",
             "export/system.hwh",

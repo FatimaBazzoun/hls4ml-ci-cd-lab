@@ -9,15 +9,10 @@ PR #1376), so this runs in .pre, before any Vivado job burns build time.
 import os
 from pathlib import Path
 
+from project_naming import derive_project_name
+
 MAX_LINK_NAME_LENGTH = 64
 ALLOWED_EXTENSIONS = {".h5", ".keras"}
-
-
-def compute_unit_name(model_name: str) -> str:
-    """Mirror the HLS project/compute-unit name hls4ml_build.py will generate."""
-    max_stem_len = 18 - len("_project")
-    proj_stem = model_name[:max_stem_len] if len(model_name) > max_stem_len else model_name
-    return f"{proj_stem}_project"
 
 
 def selected_model_names(models_dir: Path, test_models: str) -> list[str]:
@@ -42,7 +37,7 @@ def main() -> int:
 
     failed = False
     for model_name in selected_model_names(models_dir, test_models):
-        cu_name = compute_unit_name(model_name)
+        cu_name = derive_project_name(model_name)
         link_name = f"{model_name}:{cu_name}"
         if len(link_name) > MAX_LINK_NAME_LENGTH:
             print(

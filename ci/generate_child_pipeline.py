@@ -4,8 +4,11 @@ Generate staged per-model builds followed by comparison, HIL, and results.
 """
 
 from pathlib import Path
+import os
 import re
 import shlex
+
+from project_naming import derive_project_name
 
 VITIS_IMAGE = "$VITIS_IMAGE"
 CSIM_CMD = (
@@ -16,6 +19,87 @@ CSYNTH_CMD = "python3 -u ../../hls4ml_build.py --csynth-from-csim"
 FIFO_OPT_CMD = "python3 -u ../../hls4ml_build.py --fifo-opt-after-synth"
 PACKAGE_COSIM_CMD = "python3 -u ../../hls4ml_build.py --package-cosim-after-synth"
 IMPLEMENTATION_CMD = "python3 -u ../../hls4ml_build.py --implement-after-cosim"
+
+# What implementation_<model> actually restores from cosim_<model> (mirrors
+# validate_continuation_project()'s `required` list in hls4ml_build.py) plus
+# the packaged kernel object link_system.sh needs. hls4ml's
+# VitisUnifiedWriter._get_xo_file_path() bakes {KERNEL_XO} into
+# link_system.sh as a path *relative to vitis_workspace/system_link/*
+# (literally "../<project_name>/vitis_unified_project/<top>.xo") at the
+# time cosim_<model> packages the project - implementation_<model>, a
+# different job, links this exact file; it does not regenerate it. This
+# only works because both vitis_workspace/system_link/ and
+# vitis_workspace/<project_name>/vitis_unified_project/ are restored
+# together, as siblings, from cosim_<model>'s artifact - not because of
+# anything about the runner's absolute build directory. If the .xo keep
+# pattern below and the system_link/ entry ever get scoped independently
+# (e.g. into separate jobs/artifacts), this relative path breaks silently
+# until v++ -l fails with a file-not-found error that doesn't say why.
+#
+# Deliberately a keep-list, not a delete-list: vitis_unified_project/ also
+# contains ~245 MB of Vitis build scratch (.autopilot, sim/, impl/) that
+# nothing downstream reads. Enumerating what to delete loses that race every
+# time Vitis adds a build step; enumerating what to keep doesn't.
+#
+# Written as Python glob patterns (consumed directly by check_artifact_size.py)
+# and translated to GitLab `artifacts:paths` syntax by _gitlab_artifact_path().
+# The hls/.../report entries are anchored immediately after
+# "vitis_unified_project" (no wildcard there) because Vitis embeds a full
+# nested copy of the HLS project - including its own hls/syn, hls/sim, and
+# .autopilot - under vitis_unified_project/hls/impl/*/hls_files/hls/. A
+# loosely-anchored pattern like "**/hls/syn/report/**" would match that
+# nested copy too and silently re-import the scratch this list exists to drop.
+COSIM_ARTIFACT_KEEP_GLOBS = [
+    "export/**/*",
+    "tb_data/**/*",
+    "firmware/**/*",
+    "myproject_test.cpp",
+    "*.cfg",
+    "vitis_workspace/system_link/**/*",
+    "vitis_workspace/zcu102/tcl_scripts/**/*",
+    "vitis_workspace/*/vitis-comp.json",
+    "vitis_workspace/*/vitis_unified_project/*.xo",
+    "vitis_workspace/*/vitis_unified_project/hls/syn/report/**/*",
+    "vitis_workspace/*/vitis_unified_project/hls/sim/report/**/*",
+    "vitis_workspace/*/vitis_unified_project/logs/*.log",
+    "vitis_workspace/*/vitis_unified_project/reports/*.rpt",
+    "vitis_workspace/*/vitis_unified_project/*_summary",
+]
+# *.backup.log are byte-for-byte duplicates of the live logs matched above;
+# "logs/*.log" alone would also catch them.
+COSIM_ARTIFACT_EXCLUDE_GLOBS = [
+    "vitis_workspace/*/vitis_unified_project/logs/*.backup.log",
+]
+# Configurable via the COSIM_ARTIFACT_MAX_MB CI/environment variable,
+# defaulting to 75 MB when unset. 75 MB gives headroom over real curated
+# sizes - fashion_de_project_axi_stream.xo alone is ~24.35 MB uncompressed,
+# and it's just one file on the keep-list - while still catching a Vitis
+# scratch tree matching the keep-list too broadly (the original overshoot
+# this list replaced was ~245 MB). A rule that silently stops matching
+# produces no error on its own, so this is the signal - same role
+# verify_saved_model_graph() plays for the FIFO fix.
+#
+# Measured in UNCOMPRESSED on-disk bytes (path.stat().st_size summed over the
+# keep-list matches), not the compressed size of the .zip GitLab actually
+# stores as the job artifact. The two diverge substantially - the Vitis
+# scratch tree compresses at roughly 6:1, and that same fashion_de_project
+# .xo is ~16.55 MiB compressed vs. ~24.35 MB uncompressed - so treat this
+# budget as a proxy for what's being kept, not a prediction of the uploaded
+# artifact's size.
+COSIM_ARTIFACT_SIZE_BUDGET_MB = int(os.environ.get("COSIM_ARTIFACT_MAX_MB", "75"))
+
+
+def _gitlab_artifact_path(glob: str) -> str:
+    """Translate a COSIM_ARTIFACT_KEEP_GLOBS entry to `artifacts:paths` syntax.
+
+    GitLab's artifacts globbing has no direct equivalent of pathlib's
+    trailing "**/*"; a directory path with a trailing slash already means
+    "this directory, recursively" there.
+    """
+    suffix = "/**/*"
+    if glob.endswith(suffix):
+        return glob[: -len(suffix)] + "/"
+    return glob
 
 
 def slug(value: str) -> str:
@@ -68,13 +152,7 @@ def main() -> None:
         all_implementation_jobs.append(implementation_job)
         model_filename = Path(model_path).name
         project_dir = f"hls4ml_project_{model_stub}_unified"
-        max_stem_len = 18 - len("_project")
-        proj_stem = (
-            model_stub[:max_stem_len]
-            if len(model_stub) > max_stem_len
-            else model_stub
-        )
-        project_name = f"{proj_stem}_project"
+        project_name = derive_project_name(model_stub)
         profiling_dir = (
             f"{project_dir}/vitis_workspace/{project_name}/"
             "vitis_unified_project/hls"
@@ -269,41 +347,28 @@ def main() -> None:
             "\\( -name '.Xil' -o -name 'xsim.dir' -o -name tmp.cache \\) "
             "-prune -exec rm -rf -- {} +"
         )
+        lines.append(
+            "    - python3 ../../ci/check_artifact_size.py "
+            '--project-dir "$project_dir"'
+        )
         lines.append("  artifacts:")
         lines.append("    when: always")
         lines.append("    expire_in: 2 days")
         lines.append("    paths:")
         # Source-level state implementation_<model> needs to restore and
         # continue from - the same category of files csynth_job already
-        # hands to fifo_opt_job. No Vivado run-directory binaries: package
-        # writes the .xo into vitis_unified_project/, which is included
-        # here, but _x/ (created by link_system.sh) does not exist yet.
+        # hands to fifo_opt_job - curated to a keep-list (see
+        # COSIM_ARTIFACT_KEEP_GLOBS) rather than the whole vitis_unified_project/
+        # tree, which is ~99.5% Vitis build scratch nothing downstream reads.
         lines.append(f"      - results/{model_stub}/model_info.json")
         lines.append(f"      - results/{model_stub}/stage1_artifacts/build_metadata.json")
-        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config.cfg")
-        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config_csim.cfg")
-        lines.append(f"      - results/{model_stub}/{project_dir}/hls_kernel_config_cosim.cfg")
-        lines.append(f"      - results/{model_stub}/{project_dir}/firmware/")
-        lines.append(f"      - results/{model_stub}/{project_dir}/myproject_test.cpp")
-        lines.append(f"      - results/{model_stub}/{project_dir}/tb_data/")
-        lines.append(
-            f"      - results/{model_stub}/{project_dir}/vitis_workspace/*/vitis-comp.json"
-        )
-        lines.append(
-            f"      - results/{model_stub}/{project_dir}/vitis_workspace/*/vitis_unified_project/"
-        )
-        lines.append(
-            f"      - results/{model_stub}/{project_dir}/vitis_workspace/system_link/link_system.sh"
-        )
-        lines.append(
-            f"      - results/{model_stub}/{project_dir}/vitis_workspace/system_link/link_system.cfg"
-        )
-        lines.append(
-            f"      - results/{model_stub}/{project_dir}/vitis_workspace/zcu102/tcl_scripts/"
-        )
-        lines.append(
-            f"      - results/{model_stub}/{project_dir}/export/axi_stream_driver.py"
-        )
+        for glob in COSIM_ARTIFACT_KEEP_GLOBS:
+            lines.append(
+                f"      - results/{model_stub}/{project_dir}/{_gitlab_artifact_path(glob)}"
+            )
+        lines.append("    exclude:")
+        for glob in COSIM_ARTIFACT_EXCLUDE_GLOBS:
+            lines.append(f"      - results/{model_stub}/{project_dir}/{glob}")
         lines.append("")
 
         lines.append(f"{implementation_job}:")
@@ -357,11 +422,11 @@ def main() -> None:
         lines.append("    expire_in: 2 days")
         lines.append("    paths:")
         lines.append(f"      - results/{model_stub}/model_info.json")
-        lines.append(f"      - results/{model_stub}/{project_dir}/export/system.bit")
-        lines.append(f"      - results/{model_stub}/{project_dir}/export/system.hwh")
-        lines.append(
-            f"      - results/{model_stub}/{project_dir}/export/axi_stream_driver.py"
-        )
+        # export/ is the complete, self-contained Stage 4 handoff
+        # finalize_hil_export() assembles: system.bit, system.hwh,
+        # axi_stream_driver.py, the three tb_data test-vector files it
+        # copies forward, and hil_manifest.json.
+        lines.append(f"      - results/{model_stub}/{project_dir}/export/")
         lines.append(f"      - results/{model_stub}/{project_dir}/final_reports/")
         lines.append(f"      - results/{model_stub}/reports/{model_stub}_impl_report.json")
         lines.append("")
