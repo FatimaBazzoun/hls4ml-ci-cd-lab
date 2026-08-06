@@ -628,6 +628,7 @@ class PipelineGenerationTests(unittest.TestCase):
             f"{project}/vitis_workspace/system_link/link_system.sh",
             f"{project}/vitis_workspace/system_link/link_system.cfg",
             f"{project}/vitis_workspace/zcu102/tcl_scripts/",
+            f"{project}/export/axi_stream_driver.py",
         }
         self.assertTrue(required.issubset(cosim_paths))
 
@@ -638,11 +639,13 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertNotEqual(cosim_paths, implementation_paths)
         # implementation_<model> is the only job that has run link_system.sh,
         # so none of its Vivado-produced deliverables should already be
-        # sitting in cosim_<model>'s handoff.
+        # sitting in cosim_<model>'s handoff. export/axi_stream_driver.py is
+        # excluded here: it's written at project-write time (before cosim
+        # even runs) and cosim_<model> must carry it forward so export/
+        # exists for link_system.sh to write system.bit/system.hwh into.
         implementation_only_paths = (
             "export/system.bit",
             "export/system.hwh",
-            "export/axi_stream_driver.py",
             "final_reports/",
         )
         self.assertFalse(

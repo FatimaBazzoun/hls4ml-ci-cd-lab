@@ -547,6 +547,7 @@ def validate_continuation_project(
         linker_dir / "link_system.sh",
         linker_dir / "link_system.cfg",
         workspace / "zcu102/tcl_scripts",
+        output_dir / "export/axi_stream_driver.py",
     ]
     missing = [str(path) for path in required if not path.exists()]
     if missing:

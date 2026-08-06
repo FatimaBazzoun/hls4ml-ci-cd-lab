@@ -301,6 +301,9 @@ def main() -> None:
         lines.append(
             f"      - results/{model_stub}/{project_dir}/vitis_workspace/zcu102/tcl_scripts/"
         )
+        lines.append(
+            f"      - results/{model_stub}/{project_dir}/export/axi_stream_driver.py"
+        )
         lines.append("")
 
         lines.append(f"{implementation_job}:")

@@ -29,12 +29,16 @@ class VitisContinuationTests(unittest.TestCase):
             hls_exec,
             linker,
             output / "vitis_workspace/zcu102/tcl_scripts",
+            output / "export",
             root / "stage1_artifacts/reports",
         ):
             directory.mkdir(parents=True, exist_ok=True)
 
         (output / "firmware/demo.cpp").write_text("// source\n", encoding="utf-8")
         (output / "myproject_test.cpp").write_text("// test\n", encoding="utf-8")
+        (output / "export/axi_stream_driver.py").write_text(
+            "# driver\n", encoding="utf-8"
+        )
         for name in ("tb_input_features.dat", "tb_output_predictions.dat"):
             (output / "tb_data" / name).write_text(
                 "".join(f"{index} {index + 1}\n" for index in range(5)),
