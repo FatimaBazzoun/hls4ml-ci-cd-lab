@@ -1,0 +1,17 @@
+{
+  "project": "edge-spaice/deployment-scripts",
+  "upstream_url": "https://gitlab.cern.ch/edge-spaice/deployment-scripts",
+  "revision": "db976b86e6dc2378630db62958598e75aeab3acd",
+  "vendored_date": "2026-08-10",
+  "snapshot_policy": "Recognizable source and documentation snapshot; generated benchmark outputs and the prebuilt ARM64 binary are excluded pending redistribution and binary-policy approval.",
+  "excluded_paths": [
+    ".git/",
+    "log_run.txt",
+    "power_logs/",
+    "power_monitor_og",
+    "downloaded bitstreams and HWH files",
+    "PYNQ images",
+    "credentials"
+  ],
+  "local_modifications": []
+}

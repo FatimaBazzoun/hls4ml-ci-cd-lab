@@ -1,0 +1,20 @@
+# Python dependencies for agenium-export-v2
+#
+# Target board: Xilinx ZCU102 running the PYNQ image "ZCU102-2.6.0.img"
+# (included in the deliverables). On that image, `pynq` and its drivers are
+# already installed system-wide, so you normally only need numpy + matplotlib.
+#
+# Install everything (board or host analysis machine) with:
+#     python3 -m pip install -r requirements.txt
+#
+# ---------------------------------------------------------------------------
+# Core numerical / plotting (used by analysis + plotting scripts)
+numpy>=1.19
+matplotlib>=3.3
+
+# ---------------------------------------------------------------------------
+# PYNQ framework (REQUIRED on the ZCU102 board to load overlays / run inference).
+# It ships preinstalled with ZCU102-2.6.0.img. Do NOT pip-install it on a
+# desktop/host: it only works on the board's SoC. Uncomment only if your image
+# is missing it.
+# pynq>=2.6
