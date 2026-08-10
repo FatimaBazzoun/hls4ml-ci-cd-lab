@@ -20,8 +20,8 @@ release package does not include trained model files or NumPy test vectors.
 3. Add `.h5` or `.keras` models to `models/`.
 4. Add optional HIL test vectors as `X_test_<model>.npy`,
    `y_test_<model>.npy`, and `labels_test_<model>.npy`.
-5. Configure `ZCU102_HOST`, `ZCU102_USER`, `ZCU102_SSH_KEY`, and pinned
-   `ZCU102_KNOWN_HOSTS` if you want hardware-in-the-loop benchmarks.
+5. Configure `ZCU102_HOST`, `ZCU102_USER`, and `ZCU102_SSH_KEY` if you want
+   hardware-in-the-loop benchmarks.
 6. Optionally configure `DASHBOARD_UPLOAD_BASE_URL` and
    `DASHBOARD_PUBLIC_BASE_URL` to publish dashboards outside GitLab artifacts.
 7. Run the GitLab pipeline. Use `TEST_MODELS=model_a.h5,model_b.h5` to limit a
@@ -62,7 +62,6 @@ requirements.
 | `ZCU102_HOST` | unset | ZCU102 hostname or IP address |
 | `ZCU102_USER` | unset | SSH user for the ZCU102 |
 | `ZCU102_SSH_KEY` | unset | Private SSH key as a GitLab file variable or raw key text |
-| `ZCU102_KNOWN_HOSTS` | unset | Required pinned OpenSSH known-host entry, as a GitLab file variable or raw text |
 | `ZCU102_BOARD_ID` | empty | Recommended non-secret physical-board identifier used by the shared-board `resource_group` and result provenance |
 | `ZCU102_REMOTE_PYTHON` | `python3` | Board interpreter that can import PYNQ |
 | `ZCU102_REMOTE_BASE` | `hls4ml_hil` | Relative workspace root beneath the SSH user's home directory |
@@ -77,13 +76,11 @@ If `DASHBOARD_UPLOAD_BASE_URL` is not set, the rendered dashboard stays as a
 GitLab job artifact. If both dashboard URL variables are set, the pipeline
 uploads the dashboard and exposes the public report URL through `report.env`.
 
-HIL runs require all four SSH variables (`ZCU102_HOST`, `ZCU102_USER`,
-`ZCU102_SSH_KEY`, and `ZCU102_KNOWN_HOSTS`). Missing any of them safely skips
-board execution. SSH always uses batch mode, the supplied identity only, and
-`StrictHostKeyChecking=yes`; it never disables host verification. Generate the
-pinned entry from a separately verified board host key and store it as a
-protected GitLab variable. Do not obtain and trust a key from the same
-unverified connection it is intended to authenticate.
+HIL runs require all three SSH variables (`ZCU102_HOST`, `ZCU102_USER`, and
+`ZCU102_SSH_KEY`). Missing any of them records the board run as skipped and
+causes the allowed-failure HIL job to report a warning rather than success.
+SSH always uses batch mode and the supplied identity only. It does not persist
+host keys (`StrictHostKeyChecking=no`, `UserKnownHostsFile=/dev/null`).
 
 The runner creates `hls4ml_hil/<pipeline-id>/<job-id>/<model>` relative to the
 remote user's home directory, transfers the validated Stage 3 handoff there,
@@ -149,7 +146,7 @@ The default build uses:
 | Clock period | `5ns` |
 | IO type | `io_stream` |
 | AXI mode | `axi_stream` |
-| Build command | `--synth --cosim --export --bitfile` |
+| Build stages | `--csim` → `--csynth-from-csim` → `--fifo-opt-after-synth` → `--package-cosim-after-synth` → `--implement-after-cosim` |
 
 The base environment installs hls4ml from the VitisUnified-branch fork
 revision
@@ -189,8 +186,8 @@ configured normal SSH user without privilege escalation.
 
 Only run the full pipeline on trusted model files and trusted merge requests, or
 isolate public contributions on runners without board access, protected
-variables, or other sensitive credentials. Keep `ZCU102_SSH_KEY`,
-`ZCU102_KNOWN_HOSTS`, and dashboard upload URLs protected and masked where your
+variables, or other sensitive credentials. Keep `ZCU102_SSH_KEY` and dashboard
+upload URLs protected and masked where your
 GitLab instance supports that.
 
 ## HIL results and power provenance

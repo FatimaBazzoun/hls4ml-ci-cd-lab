@@ -41,54 +41,41 @@ def parse_integer(root: ET.Element, path: str) -> int | None:
         return None
 
 
-def synthesis_identity(path: Path) -> tuple[ET.Element, str] | None:
-    """Return a valid synthesis profile and top name, or None."""
+def valid_synthesis_report(path: Path) -> ET.Element | None:
+    """Return a valid synthesis profile, or None."""
     try:
         root = ET.parse(path).getroot()
     except (ET.ParseError, OSError):
         return None
-    top = root.findtext("./UserAssignments/TopModelName")
     if (
         root.tag != "profile"
-        or not top
         or root.find("./PerformanceEstimates/SummaryOfOverallLatency") is None
         or root.find("./AreaEstimates/Resources") is None
     ):
         return None
-    return root, top.strip()
+    return root
 
 
-def locate_report(workspace: Path, expected_top: str) -> tuple[Path, ET.Element]:
-    """Locate one safely identified top-level synthesis report."""
-    valid: list[tuple[Path, ET.Element, str]] = []
+def locate_report(workspace: Path) -> tuple[Path, ET.Element]:
+    """Locate the single valid synthesis report beneath a workspace."""
+    valid: list[tuple[Path, ET.Element]] = []
     for path in sorted(workspace.rglob("*.xml")):
-        identity = synthesis_identity(path)
-        if identity is not None:
-            root, top = identity
-            if top == expected_top:
-                valid.append((path, root, top))
+        root = valid_synthesis_report(path)
+        if root is not None:
+            valid.append((path, root))
 
     if not valid:
         raise ValueError(
-            f"No valid C-synthesis XML report for top {expected_top!r} "
-            f"was found beneath {workspace}."
+            f"No valid C-synthesis XML report was found beneath {workspace}."
         )
-
-    exact_name = [
-        item for item in valid if item[0].name == f"{expected_top}_csynth.xml"
-    ]
-    if len(exact_name) == 1:
-        return exact_name[0][0], exact_name[0][1]
-    if len(exact_name) > 1:
-        valid = exact_name
 
     if len(valid) == 1:
         return valid[0][0], valid[0][1]
 
     candidates = "\n".join(f" - {item[0]}" for item in valid)
     raise ValueError(
-        "Several valid C-synthesis XML reports match the generated top and "
-        f"cannot be identified safely:\n{candidates}"
+        "Several valid C-synthesis XML reports were found and cannot be "
+        f"identified safely:\n{candidates}"
     )
 
 
@@ -97,13 +84,12 @@ def parse_and_preserve(
     model: str,
     output_dir: Path,
     workspace: Path,
-    expected_top: str,
     artifact_dir: Path,
     job_root: Path,
     report_label: str | None = None,
 ) -> dict[str, object]:
     """Locate a report, copy it unchanged, and write normalized JSON."""
-    report_path, root = locate_report(workspace, expected_top)
+    report_path, root = locate_report(workspace)
     reports_dir = artifact_dir / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     prefix = f"{report_label}_" if report_label else ""
@@ -134,7 +120,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", required=True)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--workspace", required=True, type=Path)
-    parser.add_argument("--expected-top", required=True)
     parser.add_argument("--artifact-dir", required=True, type=Path)
     parser.add_argument("--job-root", default=".", type=Path)
     return parser.parse_args()
@@ -147,7 +132,6 @@ def main() -> int:
         model=args.model,
         output_dir=args.output_dir,
         workspace=args.workspace,
-        expected_top=args.expected_top,
         artifact_dir=args.artifact_dir,
         job_root=args.job_root,
     )

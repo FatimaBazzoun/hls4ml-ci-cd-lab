@@ -533,7 +533,7 @@ class CsimComparisonTests(unittest.TestCase):
         source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
         csynth_source = source[
             source.index("def synthesize_after_csim()") :
-            source.index("def continue_after_synth()")
+            source.index("def optimize_fifos_after_synth()")
         ]
         replacement = csynth_source.index("replace_with_downstream_testbench(")
         for marker in (
@@ -566,13 +566,13 @@ class CsimComparisonTests(unittest.TestCase):
         self.assertNotIn('config["Flows"]', conversion)
         fifo_function = source[
             source.index("def optimize_fifos_after_synth()") :
-            source.index("def continue_after_synth()")
+            source.index("def package_and_cosim_after_synth()")
         ]
         self.assertEqual(fifo_function.count("hls_model.apply_flow(FIFO_FLOW)"), 1)
         self.assertIn('"{ENABLE_FIFO_SIZING}", "false"', source)
         self.assertNotIn('"{ENABLE_FIFO_SIZING}", "true"', source)
         self.assertIn(
-            '"vitis-run",\n                    "--mode",\n                    "hls",\n                    "--csim"',
+            '"vitis-run",\n                "--mode",\n                "hls",\n                "--csim"',
             source,
         )
         self.assertIn(
@@ -731,6 +731,9 @@ class CsimComparisonTests(unittest.TestCase):
         self.assertEqual(precision["output_dense"]["accum"], "output-auto")
         self.assertEqual(precision["softmax"]["accum"], "softmax-auto")
         self.assertEqual(config["LayerName"]["softmax"]["TableSize"], 16384)
+        with mock.patch.dict("os.environ", {"SOFTMAX_TABLE_SIZE": "8192"}):
+            hls4ml_build.configure_common(config, model)
+        self.assertEqual(config["LayerName"]["softmax"]["TableSize"], 8192)
         self.assertEqual(precision["softmax"]["result"], "fixed<8,4,RND,SAT>")
         self.assertEqual(precision["ordinary_dense"]["accum"], "fixed<8,4>")
         self.assertEqual(precision["conv1_bn"]["result"], "conv-result")

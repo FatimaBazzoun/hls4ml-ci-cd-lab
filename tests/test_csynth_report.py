@@ -28,7 +28,6 @@ class CsynthReportTests(unittest.TestCase):
                 model="demo",
                 output_dir=root / "output",
                 workspace=workspace,
-                expected_top=TOP,
                 artifact_dir=artifacts,
                 job_root=root,
             )
@@ -69,7 +68,6 @@ class CsynthReportTests(unittest.TestCase):
                 model="demo",
                 output_dir=workspace,
                 workspace=workspace,
-                expected_top=TOP,
                 artifact_dir=artifacts,
                 job_root=workspace,
             )
@@ -89,7 +87,6 @@ class CsynthReportTests(unittest.TestCase):
                 model="demo",
                 output_dir=root,
                 workspace=workspace,
-                expected_top=TOP,
                 artifact_dir=artifacts,
                 job_root=root,
                 report_label="initial",
@@ -107,7 +104,6 @@ class CsynthReportTests(unittest.TestCase):
                 model="demo",
                 output_dir=root,
                 workspace=workspace,
-                expected_top=TOP,
                 artifact_dir=artifacts,
                 job_root=root,
                 report_label="post_fifo",
@@ -129,7 +125,20 @@ class CsynthReportTests(unittest.TestCase):
     def test_no_report_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, "No valid"):
-                locate_report(Path(directory), TOP)
+                locate_report(Path(directory))
+
+    def test_report_selection_does_not_validate_top_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            report = workspace / "synthesis.xml"
+            report.write_text(
+                FIXTURE.read_text(encoding="utf-8").replace(
+                    "    <TopModelName>demo_project_axi_stream</TopModelName>\n", ""
+                ),
+                encoding="utf-8",
+            )
+            selected, _ = locate_report(workspace)
+            self.assertEqual(selected, report)
 
     def test_ambiguous_reports_fail(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -139,7 +148,7 @@ class CsynthReportTests(unittest.TestCase):
                 target.mkdir()
                 (target / f"{TOP}_csynth.xml").write_bytes(FIXTURE.read_bytes())
             with self.assertRaisesRegex(ValueError, "Several valid"):
-                locate_report(workspace, TOP)
+                locate_report(workspace)
 
 
 if __name__ == "__main__":

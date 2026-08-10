@@ -88,7 +88,6 @@ class VitisContinuationTests(unittest.TestCase):
             "model": model,
             "output_dir": str(old_output),
             "project_name": project,
-            "top": top,
             "csynth_report": str(
                 old_output / f"vitis_workspace/{project}/vitis_unified_project/{report.name}"
             ),
@@ -121,7 +120,6 @@ class VitisContinuationTests(unittest.TestCase):
             "output_dir": "/old/gitlab/job/hls4ml_project_demo_unified",
             "workspace": "/old/gitlab/job/hls4ml_project_demo_unified/vitis_workspace",
             "project_name": "demo_project",
-            "top": "demo_project_axi_stream",
             "operations": ["csim"],
             "csim_comparison": "/old/gitlab/job/stage1_artifacts/csim_comparison.json",
             "csim_comparison_sha256": hls4ml_build.sha256_file(comparison),
@@ -169,6 +167,7 @@ class VitisContinuationTests(unittest.TestCase):
                 )
             )
             self.assertEqual(metadata["operations"], ["csim", "csynth"])
+            self.assertNotIn("top", metadata)
             self.assertTrue((root / "stage1_artifacts/csim_comparison.json").exists())
             self.assertEqual(
                 np.loadtxt(output / "tb_data/tb_input_features.dat", ndmin=2).shape[0],
@@ -209,7 +208,10 @@ class VitisContinuationTests(unittest.TestCase):
                 with mock.patch.object(hls4ml_build, "require_tool"), mock.patch.object(
                     hls4ml_build, "run_command", side_effect=record
                 ):
-                    self.assertEqual(hls4ml_build.continue_after_synth(), 0)
+                    self.assertEqual(
+                        hls4ml_build.package_and_cosim_after_synth(), 0
+                    )
+                    self.assertEqual(hls4ml_build.implement_after_cosim(), 0)
             finally:
                 os.chdir(previous)
 
@@ -278,7 +280,7 @@ class VitisContinuationTests(unittest.TestCase):
                     hls4ml_build, "run_command", side_effect=lambda *args: calls.append(args)
                 ):
                     with self.assertRaisesRegex(ValueError, "has 1000 rows; expected 5"):
-                        hls4ml_build.continue_after_synth()
+                        hls4ml_build.package_and_cosim_after_synth()
             finally:
                 os.chdir(previous)
 
@@ -407,7 +409,7 @@ class VitisContinuationTests(unittest.TestCase):
             os.chdir(root)
             try:
                 with self.assertRaisesRegex(FileNotFoundError, "incomplete"):
-                    hls4ml_build.continue_after_synth()
+                    hls4ml_build.package_and_cosim_after_synth()
             finally:
                 os.chdir(previous)
 
@@ -421,7 +423,7 @@ class VitisContinuationTests(unittest.TestCase):
             os.chdir(root)
             try:
                 with self.assertRaisesRegex(ValueError, "missing required fields"):
-                    hls4ml_build.continue_after_synth()
+                    hls4ml_build.package_and_cosim_after_synth()
             finally:
                 os.chdir(previous)
 
@@ -439,7 +441,7 @@ class VitisContinuationTests(unittest.TestCase):
                 ), mock.patch.object(
                     hls4ml_build, "run_command"
                 ), mock.patch(
-                    "sys.argv", ["hls4ml_build.py", "--continue-after-synth"]
+                    "sys.argv", ["hls4ml_build.py", "--package-cosim-after-synth"]
                 ):
                     self.assertEqual(hls4ml_build.main(), 0)
                     load_model.assert_not_called()

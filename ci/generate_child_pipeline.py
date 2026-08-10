@@ -460,6 +460,7 @@ def main() -> None:
             "  image: $VITIS_IMAGE",
             "  tags:",
             "    - ${HLS4ML_RUNNER_TAG}",
+            "  allow_failure: true",
             # The ZCU102 is a single shared physical board: this makes GitLab
             # serialize hil_run jobs across concurrent pipelines that target
             # the same board, instead of two pipelines racing to program it.

@@ -13,6 +13,22 @@ from ci.render_dashboard import merge_hil_results
 
 
 class HilResultTests(unittest.TestCase):
+    def test_board_credentials_require_only_host_user_and_key(self) -> None:
+        configured = {
+            "ZCU102_HOST": "zcu102.example",
+            "ZCU102_USER": "hls4ml-ci",
+            "ZCU102_SSH_KEY": "private-key",
+        }
+        with mock.patch.dict(os.environ, configured, clear=True):
+            self.assertTrue(hil_run.board_credentials_configured())
+        for missing in configured:
+            with self.subTest(missing=missing), mock.patch.dict(
+                os.environ,
+                {name: value for name, value in configured.items() if name != missing},
+                clear=True,
+            ):
+                self.assertFalse(hil_run.board_credentials_configured())
+
     def test_per_model_result_is_written_atomically_and_can_be_replaced(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             hil_dir = Path(directory) / "hil"
@@ -115,14 +131,13 @@ class HilResultTests(unittest.TestCase):
                     "ZCU102_HOST",
                     "ZCU102_USER",
                     "ZCU102_SSH_KEY",
-                    "ZCU102_KNOWN_HOSTS",
                 )
             }
             old_cwd = Path.cwd()
             try:
                 os.chdir(root)
                 with mock.patch.dict(os.environ, cleared, clear=False):
-                    self.assertEqual(hil_run.main(), 0)
+                    self.assertEqual(hil_run.main(), 1)
             finally:
                 os.chdir(old_cwd)
 

@@ -70,70 +70,32 @@ class HilSshTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertFalse(created[0].exists())
 
-    def test_prepare_known_hosts_supports_content_and_path(self) -> None:
-        content = "zcu102 ssh-ed25519 AAAATEST"
-        materialized = hil_ssh.prepare_known_hosts(content)
-        try:
-            self.assertEqual(materialized.read_text(encoding="utf-8"), content + "\n")
-            self.assertEqual(stat.S_IMODE(materialized.stat().st_mode), 0o644)
-        finally:
-            materialized.unlink(missing_ok=True)
-
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "known_hosts"
-            source.write_text(content + "\n", encoding="utf-8")
-            materialized = hil_ssh.prepare_known_hosts(str(source))
-            try:
-                self.assertEqual(materialized.read_bytes(), source.read_bytes())
-            finally:
-                materialized.unlink(missing_ok=True)
-
     def test_materialized_credentials_cleanup_on_success_and_exception(self) -> None:
         with mock.patch.object(hil_ssh, "validate_private_key"):
-            with hil_ssh.materialized_credentials(
-                "private-key\n", "zcu102 ssh-ed25519 AAAATEST"
-            ) as (key_path, known_hosts_path):
+            with hil_ssh.materialized_credentials("private-key\n") as key_path:
                 self.assertTrue(key_path.exists())
-                self.assertTrue(known_hosts_path.exists())
             self.assertFalse(key_path.exists())
-            self.assertFalse(known_hosts_path.exists())
 
             with self.assertRaisesRegex(RuntimeError, "body failed"):
-                with hil_ssh.materialized_credentials(
-                    "private-key\n", "zcu102 ssh-ed25519 AAAATEST"
-                ) as (failed_key, failed_hosts):
+                with hil_ssh.materialized_credentials("private-key\n") as failed_key:
                     raise RuntimeError("body failed")
             self.assertFalse(failed_key.exists())
-            self.assertFalse(failed_hosts.exists())
 
-    def test_materialized_credentials_cleans_key_if_known_hosts_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            key_path = Path(directory) / "key"
-            key_path.write_text("private-key\n", encoding="utf-8")
-            with mock.patch.object(hil_ssh, "prepare_private_key", return_value=key_path):
-                with self.assertRaises(ValueError):
-                    with hil_ssh.materialized_credentials("ignored", ""):
-                        self.fail("context body must not run")
-            self.assertFalse(key_path.exists())
-
-    def test_ssh_and_scp_argv_use_strict_options_and_quoted_remote_command(self) -> None:
-        cfg = hil_ssh.SSHConfig(
-            "zcu102.example", "hls4ml-ci", Path("/tmp/key"), Path("/tmp/known_hosts")
-        )
+    def test_ssh_and_scp_argv_disable_host_persistence_and_quote_remote_command(self) -> None:
+        cfg = hil_ssh.SSHConfig("zcu102.example", "hls4ml-ci", Path("/tmp/key"))
         ssh = cfg.ssh_argv(["python3", "runs/model name/script.py", "--value", "a;b"])
         joined = " ".join(ssh)
         for option in (
             "BatchMode=yes",
             "IdentitiesOnly=yes",
-            "StrictHostKeyChecking=yes",
-            "UserKnownHostsFile=/tmp/known_hosts",
+            "StrictHostKeyChecking=no",
+            "UserKnownHostsFile=/dev/null",
             "ConnectTimeout=10",
             "ServerAliveInterval=5",
             "ServerAliveCountMax=3",
         ):
             self.assertIn(option, ssh)
-        self.assertNotIn("StrictHostKeyChecking=no", joined)
-        self.assertNotIn("UserKnownHostsFile=/dev/null", joined)
+        self.assertNotIn("StrictHostKeyChecking=yes", joined)
         self.assertEqual(ssh[-2], "hls4ml-ci@zcu102.example")
         self.assertEqual(ssh[-1], "python3 'runs/model name/script.py' --value 'a;b'")
 

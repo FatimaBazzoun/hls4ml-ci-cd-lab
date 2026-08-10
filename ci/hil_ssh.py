@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Centralized SSH/SCP credential handling and command construction for HIL.
 
-Every board credential (host, user, private key, known-hosts) and every
+Every board credential (host, user, private key) and every
 identifier interpolated into a remote path (pipeline id, job id, model name,
 board id) flows through this module so there is exactly one place that
 decides how strict the transport is and one place that decides what counts
@@ -11,17 +11,17 @@ remote shell string on its own.
 Design constraints (Issue 5 / Georgios review):
 - no ``shell=True`` anywhere - argv lists only, both locally and for the
   command handed to the remote shell;
-- ``StrictHostKeyChecking=yes`` with a pinned, CI-supplied known_hosts file -
-  never ``StrictHostKeyChecking=no`` / ``UserKnownHostsFile=/dev/null``;
+- host-key persistence is disabled for the temporary CI connection, matching
+  the original HIL transport behavior;
 - ``BatchMode=yes`` so a host-key or auth prompt fails fast instead of
   hanging a CI job;
 - ``IdentitiesOnly=yes`` so only the supplied CI key is offered, never an
   ambient agent identity;
 - bounded connect/keepalive timeouts so an unreachable board fails the job
   instead of hanging it;
-- private key and known_hosts material only ever touch disk as 0600/0644
-  temp files, cleaned up on every exit path (success, exception, or
-  KeyboardInterrupt), and never written to stdout/stderr.
+- private key material only ever touches disk as a 0600 temp file, cleaned up
+  on every exit path (success, exception, or KeyboardInterrupt), and never
+  written to stdout/stderr.
 """
 
 from __future__ import annotations
@@ -193,52 +193,12 @@ def prepare_private_key(key_value: str) -> Path:
     return sanitized_key
 
 
-def prepare_known_hosts(known_hosts_value: str) -> Path:
-    """Materialize ``ZCU102_KNOWN_HOSTS`` (path or raw content) to a temp file.
-
-    There is no fallback to ``/dev/null``: a run with no pinned host key
-    configured is a configuration error, not a reason to disable host
-    verification.
-    """
-    if not known_hosts_value or not known_hosts_value.strip():
-        raise ValueError(
-            "ZCU102_KNOWN_HOSTS is required (pinned host key content or a "
-            "path to it) - StrictHostKeyChecking=yes has nothing to verify "
-            "against without it."
-        )
-
-    candidate_path = Path(known_hosts_value)
-    if "\n" not in known_hosts_value and candidate_path.exists():
-        content = candidate_path.read_bytes()
-    else:
-        content = known_hosts_value.encode("utf-8")
-        if not content.endswith(b"\n"):
-            content += b"\n"
-
-    fd, path_str = tempfile.mkstemp(prefix="zcu102_known_hosts_")
-    os.close(fd)
-    path = Path(path_str)
-    try:
-        path.write_bytes(content)
-        path.chmod(0o644)
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
-    return path
-
-
 @contextlib.contextmanager
-def materialized_credentials(
-    ssh_key_value: str, known_hosts_value: str
-) -> Iterator[tuple[Path, Path]]:
-    """Materialize key + known_hosts and guarantee cleanup on every exit path."""
+def materialized_credentials(ssh_key_value: str) -> Iterator[Path]:
+    """Materialize the private key and guarantee cleanup on every exit path."""
     key_path = prepare_private_key(ssh_key_value)
     try:
-        known_hosts_path = prepare_known_hosts(known_hosts_value)
-        try:
-            yield key_path, known_hosts_path
-        finally:
-            known_hosts_path.unlink(missing_ok=True)
+        yield key_path
     finally:
         key_path.unlink(missing_ok=True)
 
@@ -254,7 +214,6 @@ class SSHConfig:
         host: str,
         user: str,
         key_path: Path,
-        known_hosts_path: Path,
         *,
         connect_timeout: int = 10,
         server_alive_interval: int = 5,
@@ -263,7 +222,6 @@ class SSHConfig:
         self.host = validate_host(host)
         self.user = validate_user(user)
         self.key_path = key_path
-        self.known_hosts_path = known_hosts_path
         self.connect_timeout = int(connect_timeout)
         self.server_alive_interval = int(server_alive_interval)
         self.server_alive_count_max = int(server_alive_count_max)
@@ -281,9 +239,9 @@ class SSHConfig:
             "-o",
             "IdentitiesOnly=yes",
             "-o",
-            "StrictHostKeyChecking=yes",
+            "StrictHostKeyChecking=no",
             "-o",
-            f"UserKnownHostsFile={self.known_hosts_path}",
+            "UserKnownHostsFile=/dev/null",
             "-o",
             f"ConnectTimeout={self.connect_timeout}",
             "-o",

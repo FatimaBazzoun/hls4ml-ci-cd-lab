@@ -166,10 +166,10 @@ def write_per_model_result(hil_dir: Path, model: str, result: dict) -> Path:
 def board_credentials_configured() -> bool:
     """Whether enough CI variables are set to even attempt board access.
 
-    ZCU102 access is optional (see README Quick Start step 5): a pipeline
-    run with none of these set skips HIL entirely rather than failing.
+    A run without these values records HIL as skipped and exits nonzero so the
+    generated allow-failure job is visibly yellow rather than falsely green.
     """
-    required = ("ZCU102_HOST", "ZCU102_USER", "ZCU102_SSH_KEY", "ZCU102_KNOWN_HOSTS")
+    required = ("ZCU102_HOST", "ZCU102_USER", "ZCU102_SSH_KEY")
     return all(os.environ.get(name) for name in required)
 
 
@@ -421,7 +421,7 @@ def main() -> int:
 
     if not board_credentials_configured():
         print(
-            "ZCU102_HOST/ZCU102_USER/ZCU102_SSH_KEY/ZCU102_KNOWN_HOSTS are not "
+            "ZCU102_HOST/ZCU102_USER/ZCU102_SSH_KEY are not "
             "all set; skipping HIL for every selected model."
         )
         for model in models:
@@ -433,7 +433,7 @@ def main() -> int:
         (hil_dir / "hil_results.json").write_text(
             json.dumps(results, indent=2) + "\n", encoding="utf-8"
         )
-        return 0
+        return 1
 
     try:
         host = hil_ssh.validate_host(os.environ["ZCU102_HOST"])
@@ -448,10 +448,8 @@ def main() -> int:
         job_id = hil_ssh.validate_numeric_id(
             os.environ.get("CI_JOB_ID", "0") or "0", "CI_JOB_ID"
         )
-        credentials = hil_ssh.materialized_credentials(
-            os.environ["ZCU102_SSH_KEY"], os.environ["ZCU102_KNOWN_HOSTS"]
-        )
-        key_path, known_hosts_path = credentials.__enter__()
+        credentials = hil_ssh.materialized_credentials(os.environ["ZCU102_SSH_KEY"])
+        key_path = credentials.__enter__()
     except Exception as exc:  # noqa: BLE001 - invalid config is a global HIL failure
         infra_failure = (
             f"ZCU102 configuration/credentials invalid; HIL cannot run: {exc}"
@@ -469,7 +467,7 @@ def main() -> int:
     remote_python = benchmark_config.remote_python
     infra_failure = None
     try:
-        cfg = hil_ssh.SSHConfig(host, user, key_path, known_hosts_path)
+        cfg = hil_ssh.SSHConfig(host, user, key_path)
 
         for model in models:
             if infra_failure is not None:
@@ -534,7 +532,10 @@ def main() -> int:
     merged_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {merged_path} ({len(results)} model(s)).")
 
-    return 1 if infra_failure is not None else 0
+    all_passed = results and all(
+        result.get("hil_status") == "pass" for result in results
+    )
+    return 0 if all_passed else 1
 
 
 if __name__ == "__main__":

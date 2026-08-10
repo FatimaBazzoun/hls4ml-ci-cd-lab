@@ -280,8 +280,8 @@ class PipelineGenerationTests(unittest.TestCase):
             '"fixed<16,6,RND,SAT>"',
             '"fixed<8,4>"',
             '"fixed<20,8>"',
-            'config["LayerName"]["softmax"]["TableSize"] = 16384',
-            '"vitis-run",\n                    "--mode",\n                    "hls",\n                    "--csim"',
+            'os.getenv("SOFTMAX_TABLE_SIZE", "16384")',
+            '"vitis-run",\n                "--mode",\n                "hls",\n                "--csim"',
             '"v++",\n            "-c",\n            "--mode",\n            "hls"',
             '"vitis-run",\n            "--mode",\n            "hls",\n            "--package"',
             '"vitis-run",\n            "--mode",\n            "hls",\n            "--cosim"',
@@ -603,6 +603,11 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertEqual(
             pipeline["hil_run"]["script"], ["python3 ci/hil_run.py"]
         )
+        self.assertTrue(pipeline["hil_run"]["allow_failure"])
+        self.assertEqual(
+            pipeline["hil_run"]["needs"],
+            [{"job": "compare_models", "artifacts": True}],
+        )
         self.assertIn(
             "python3 ci/render_dashboard.py",
             pipeline["render_results"]["script"][0],
@@ -628,6 +633,7 @@ class PipelineGenerationTests(unittest.TestCase):
         )
         self.assertEqual(hil_job["artifacts"]["when"], "always")
         self.assertEqual(hil_job["artifacts"]["expire_in"], "2 days")
+        self.assertTrue(hil_job["allow_failure"])
 
         render_job = pipeline["render_results"]
         self.assertEqual(

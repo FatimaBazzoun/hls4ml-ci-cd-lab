@@ -162,7 +162,6 @@ class HilOrchestrationTests(unittest.TestCase):
                 "ZCU102_HOST",
                 "ZCU102_USER",
                 "ZCU102_SSH_KEY",
-                "ZCU102_KNOWN_HOSTS",
             ):
                 environment.pop(name, None)
             result = subprocess.run(
@@ -173,7 +172,7 @@ class HilOrchestrationTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, 1, result.stderr)
             self.assertNotIn("ModuleNotFoundError", result.stderr)
 
     def make_handoff(self, artifacts: Path, model: str, *, complete: bool = True) -> None:
@@ -228,7 +227,6 @@ class HilOrchestrationTests(unittest.TestCase):
             "ZCU102_HOST": "zcu102.example",
             "ZCU102_USER": "hls4ml-ci",
             "ZCU102_SSH_KEY": "TEST-PRIVATE-KEY\n",
-            "ZCU102_KNOWN_HOSTS": "zcu102.example ssh-ed25519 AAAATEST",
             "ZCU102_BOARD_ID": "board-01",
             "CI_PIPELINE_ID": "101",
             "CI_JOB_ID": "202",
@@ -253,9 +251,6 @@ class HilOrchestrationTests(unittest.TestCase):
         for argv in transport.calls:
             if "-i" in argv:
                 credential_paths.append(Path(argv[argv.index("-i") + 1]))
-            for value in argv:
-                if value.startswith("UserKnownHostsFile="):
-                    credential_paths.append(Path(value.split("=", 1)[1]))
         return returncode, artifacts, stdout.getvalue(), stderr.getvalue(), credential_paths
 
     @staticmethod
@@ -311,9 +306,10 @@ class HilOrchestrationTests(unittest.TestCase):
 
     def test_one_model_failure_does_not_stop_later_models(self) -> None:
         transport = FakeBoardTransport({"model-b": {"scp": "fail"}})
-        _, artifacts, _, _, _ = self.run_main(
+        returncode, artifacts, _, _, _ = self.run_main(
             ["model-a", "model-b", "model-c"], transport
         )
+        self.assertEqual(returncode, 1)
         by_model = {entry["model"]: entry for entry in self.merged_results(artifacts)}
         self.assertEqual(by_model["model-a"]["hil_status"], "pass")
         self.assertEqual(by_model["model-b"]["hil_status"], "fail_inference")
@@ -347,9 +343,10 @@ class HilOrchestrationTests(unittest.TestCase):
         for behavior in cases:
             with self.subTest(behavior=behavior):
                 transport = FakeBoardTransport({"model-a": behavior})
-                _, artifacts, _, _, credential_paths = self.run_main(
+                returncode, artifacts, _, _, credential_paths = self.run_main(
                     ["model-a"], transport
                 )
+                self.assertEqual(returncode, 1)
                 result = self.merged_results(artifacts)[0]
                 self.assertEqual(result["hil_status"], "fail_inference")
                 self.assertEqual(transport.cleanup_models, ["model-a"])
@@ -375,9 +372,10 @@ class HilOrchestrationTests(unittest.TestCase):
 
     def test_incomplete_handoff_skips_without_transport_and_later_model_runs(self) -> None:
         transport = FakeBoardTransport()
-        _, artifacts, _, _, _ = self.run_main(
+        returncode, artifacts, _, _, _ = self.run_main(
             ["model-a", "model-b"], transport, incomplete={"model-a"}
         )
+        self.assertEqual(returncode, 1)
         results = self.merged_results(artifacts)
         self.assertEqual(results[0]["hil_status"], "skipped")
         self.assertEqual(results[0]["skip_reason"], "missing_stage3_artifact")
@@ -399,7 +397,8 @@ class HilOrchestrationTests(unittest.TestCase):
 
     def test_nonzero_remote_exit_cannot_become_pass(self) -> None:
         transport = FakeBoardTransport({"model-a": {"benchmark": "fail"}})
-        _, artifacts, _, _, _ = self.run_main(["model-a"], transport)
+        returncode, artifacts, _, _, _ = self.run_main(["model-a"], transport)
+        self.assertEqual(returncode, 1)
         result = self.merged_results(artifacts)[0]
         self.assertEqual(result["hil_status"], "fail_inference")
         self.assertIn("exited nonzero", result["hil_reason"])

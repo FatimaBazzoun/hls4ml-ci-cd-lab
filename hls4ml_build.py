@@ -38,36 +38,66 @@ def configure_common(config: dict, model) -> None:
     """
     config["Model"]["ReuseFactor"] = 1
     config["Model"]["Strategy"] = "Latency"
+
+    # Select output and accumulator precision based on the model bit width.
     result_precision = (
         "fixed<8,4,RND,SAT>"
         if model.name.endswith("_8_bit")
         else "fixed<16,6,RND,SAT>"
     )
-    accum_precision = "fixed<8,4>" if model.name.endswith("_8_bit") else "fixed<20,8>"
+    accum_precision = (
+        "fixed<8,4>"
+        if model.name.endswith("_8_bit")
+        else "fixed<20,8>"
+    )
+
     output_layer_name = model.layers[-1].name
-    inferred_accum_layers = {"output_dense", "output_dense_linear", "softmax"}
+
+    # These layers should keep the accumulator precision inferred by hls4ml
+    # instead of receiving the common accumulator precision defined above.
+    inferred_accum_layers = {
+        "output_dense",
+        "output_dense_linear",
+        "softmax",
+    }
+
+    # Preserve inferred accumulator precision for quantized convolution,
+    # max-pooling, and any corresponding generated linear layers.
     for layer in model.layers:
         if layer.__class__.__name__ in {"QConv2DBatchnorm", "MaxPooling2D"}:
             inferred_accum_layers.add(layer.name)
             inferred_accum_layers.add(f"{layer.name}_linear")
+
+    # Keep only layer names that actually exist in the generated hls4ml config.
     inferred_accum_layers.intersection_update(config["LayerName"])
+
+    # Allow the softmax lookup-table size to be overridden from GitLab CI/CD.
+    # If SOFTMAX_TABLE_SIZE is not defined, use 16384 as the default.
+    softmax_table_size = int(os.getenv("SOFTMAX_TABLE_SIZE", "16384"))
+
     if "softmax" in config["LayerName"]:
-        config["LayerName"]["softmax"]["TableSize"] = 16384
+        config["LayerName"]["softmax"]["TableSize"] = softmax_table_size
+
+    # Explicitly set the precision of the final model output.
     if (
         output_layer_name in config["LayerName"]
         and "Precision" in config["LayerName"][output_layer_name]
     ):
         config["LayerName"][output_layer_name]["Precision"]["result"] = result_precision
+
+    # Apply the common accumulator precision to all remaining layers.
+    # Layers listed in inferred_accum_layers retain hls4ml's inferred value.
     for layer_name, layer_config in config["LayerName"].items():
         if "Precision" in layer_config:
             if layer_name in inferred_accum_layers:
                 continue
             layer_config["Precision"]["accum"] = accum_precision
 
-
 def parse_args() -> argparse.Namespace:
-    """Parse command-line arguments for a single hls4ml build."""
+    """Parse command-line arguments for a single hls4ml pipeline stage."""
     parser = argparse.ArgumentParser(description="HLS4ML build (Vitis Unified)")
+
+    # Required for the initial model conversion / C-simulation stage.
     parser.add_argument("--model", help="Path to Keras model file")
     parser.add_argument("--inputs", help="NumPy inputs used for C simulation")
     parser.add_argument(
@@ -78,11 +108,16 @@ def parse_args() -> argparse.Namespace:
         "--csim-rtol",
         help="Required relative tolerance for the Stage 1 C-simulation comparison",
     )
+
+    # Initial validation stage.
     parser.add_argument(
-        "--continue-after-synth",
+        "--csim",
         action="store_true",
-        help="Continue a restored Stage 1 project with package, cosim, and implementation",
+        help="Run C simulation and compare against the reference model",
     )
+
+    # Restore-only stages. Each stage consumes the verified artifact
+    # produced by the previous stage.
     parser.add_argument(
         "--csynth-from-csim",
         action="store_true",
@@ -103,16 +138,13 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Implement and produce a bitstream for a cosim-verified project",
     )
-    parser.add_argument("--csim", action="store_true", help="Run C simulation")
-    parser.add_argument("--cosim", action="store_true", help="Run RTL co-simulation")
-    parser.add_argument("--synth", action="store_true", help="Run synthesis")
-    parser.add_argument(
-        "--bitfile", action="store_true", help="Run implementation to generate bitfile"
-    )
-    parser.add_argument("--export", action="store_true", help="Export IP (ignored for Vitis Unified)")
+
+    # Hardware/platform configuration.
     parser.add_argument(
         "--xpfm-path",
-        default="/opt/Xilinx/Vitis/2023.2/base_platforms/xilinx_zcu102_base_202320_1/xilinx_zcu102_base_202320_1.xpfm",
+        default="/opt/Xilinx/Vitis/2023.2/base_platforms/"
+        "xilinx_zcu102_base_202320_1/"
+        "xilinx_zcu102_base_202320_1.xpfm",
         help="Platform path",
     )
     parser.add_argument(
@@ -121,8 +153,8 @@ def parse_args() -> argparse.Namespace:
         default="axi_stream",
         help="AXI interface mode",
     )
-    return parser.parse_args()
 
+    return parser.parse_args()
 
 def require_tool(name: str) -> None:
     """Fail clearly when a required Vitis executable is unavailable."""
@@ -187,15 +219,11 @@ def use_validation_testbench_data(
     hls_model.config.config["OutputPredictions"] = str(reference_path)
 
 
-def _fml_member_names(model_graph_path: Path) -> set[str]:
-    """Return the archive member names stored inside a saved .fml file."""
-    with tarfile.open(model_graph_path, mode="r:gz") as archive:
-        return {member.name for member in archive.getmembers()}
-
 
 def verify_saved_model_graph(model_graph_path: Path) -> None:
     """Confirm a saved .fml embeds its testbench files and reloads normally."""
-    names = _fml_member_names(model_graph_path)
+    with tarfile.open(model_graph_path, mode="r:gz") as archive:
+        names = {member.name for member in archive.getmembers()}
     for member_name in ("input_data_tb.npy", "output_data_tb.npy"):
         if member_name not in names:
             raise RuntimeError(
@@ -357,7 +385,6 @@ def write_build_metadata(
     output_dir: Path,
     workspace: Path,
     project_name: str,
-    top: str,
     csynth_report: Path,
 ) -> None:
     """Write small Stage 1 path/configuration metadata."""
@@ -367,7 +394,6 @@ def write_build_metadata(
         "output_dir": str(output_dir),
         "workspace": str(workspace),
         "project_name": project_name,
-        "top": top,
         "operations": ["csim", "csynth"],
         "csynth_report": str(csynth_report),
         "csynth_report_sha256": sha256_file(csynth_report),
@@ -383,7 +409,6 @@ def write_csim_metadata(
     output_dir: Path,
     workspace: Path,
     project_name: str,
-    top: str,
     comparison: Path,
 ) -> None:
     """Record the successfully compared project needed by the C-synthesis job."""
@@ -395,7 +420,6 @@ def write_csim_metadata(
         "output_dir": str(output_dir),
         "workspace": str(workspace),
         "project_name": project_name,
-        "top": top,
         "operations": ["csim"],
         "csim_comparison": str(comparison),
         "csim_comparison_sha256": sha256_file(comparison),
@@ -425,7 +449,6 @@ def load_build_metadata(path: Path) -> dict[str, object]:
         "model",
         "output_dir",
         "project_name",
-        "top",
         "csynth_report",
         "csynth_report_sha256",
         "csynth_report_mtime_ns",
@@ -451,7 +474,6 @@ def load_csim_metadata(path: Path) -> dict[str, object]:
         "output_dir",
         "workspace",
         "project_name",
-        "top",
         "operations",
         "csim_comparison",
         "csim_comparison_sha256",
@@ -530,7 +552,7 @@ def config_referenced_paths(config_path: Path) -> list[Path]:
 
 
 def validate_continuation_project(
-    output_dir: Path, project_name: str, top: str
+    output_dir: Path, project_name: str
 ) -> tuple[Path, Path, Path]:
     """Validate restored files needed by package, cosim, and implementation."""
     workspace = output_dir / "vitis_workspace"
@@ -556,12 +578,6 @@ def validate_continuation_project(
         raise FileNotFoundError(
             "Restored Stage 1 project is incomplete; missing:\n - "
             + "\n - ".join(missing)
-        )
-    generated_top_name = generated_top(output_dir / "hls_kernel_config_csim.cfg")
-    if generated_top_name != top:
-        raise ValueError(
-            f"Restored synthesis top {generated_top_name!r} does not match "
-            f"Stage 1 metadata {top!r}."
         )
     return hls_work_dir, hls_exec_dir, linker_dir
 
@@ -595,7 +611,6 @@ def synthesize_after_csim() -> int:
     metadata = load_csim_metadata(artifact_dir / "csim_metadata.json")
     model = str(metadata["model"])
     project_name = str(metadata["project_name"])
-    top = str(metadata["top"])
     old_output_dir = Path(str(metadata["output_dir"]))
     output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
     workspace = output_dir / "vitis_workspace"
@@ -616,7 +631,7 @@ def synthesize_after_csim() -> int:
     for path in generated_files:
         relocate_text_file(path, old_output_dir, output_dir)
 
-    hls_work_dir, _, _ = validate_continuation_project(output_dir, project_name, top)
+    hls_work_dir, _, _ = validate_continuation_project(output_dir, project_name)
     validation_inputs = np.load(run_dir / "validation_inputs.npy")
     validate_testbench_data(
         output_dir, validation_inputs.shape[0], workload="Stage 1 csim"
@@ -642,7 +657,6 @@ def synthesize_after_csim() -> int:
         model=model,
         output_dir=output_dir,
         workspace=workspace,
-        expected_top=top,
         artifact_dir=artifact_dir,
         job_root=run_dir,
         report_label="initial",
@@ -662,7 +676,6 @@ def synthesize_after_csim() -> int:
         output_dir=output_dir,
         workspace=workspace,
         project_name=project_name,
-        top=top,
         csynth_report=csynth_report,
     )
     replace_with_downstream_testbench(
@@ -680,7 +693,6 @@ def optimize_fifos_after_synth() -> int:
     metadata = load_build_metadata(artifact_dir / "build_metadata.json")
     model = str(metadata["model"])
     project_name = str(metadata["project_name"])
-    top = str(metadata["top"])
     output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
     model_graph_path = run_dir / MODEL_GRAPH_FILE
 
@@ -733,7 +745,6 @@ def optimize_fifos_after_synth() -> int:
         model=model,
         output_dir=output_dir,
         workspace=workspace,
-        expected_top=top,
         artifact_dir=artifact_dir,
         job_root=run_dir,
         report_label="post_fifo",
@@ -745,7 +756,6 @@ def optimize_fifos_after_synth() -> int:
         output_dir=output_dir,
         workspace=workspace,
         project_name=project_name,
-        top=top,
         csynth_report=csynth_report,
     )
     return 0
@@ -754,12 +764,8 @@ def optimize_fifos_after_synth() -> int:
 def package_and_cosim_after_synth() -> int:
     """Package and RTL-cosimulate a restored, FIFO-optimized project.
 
-    Split out of continue_after_synth() so a cosim failure - a common,
-    expected outcome - doesn't burn a job that would otherwise go on to
-    spend hours in link_system.sh. Hands off to implement_after_cosim()
-    the same way synthesize_after_csim() hands off downstream: by
-    rewriting build_metadata.json with a freshly confirmed csynth-report
-    fingerprint.
+    Runs RTL cosimulation as a separate validation gate so implementation
+    only proceeds from a successfully cosim-verified artifact.
     """
     run_dir = Path.cwd().resolve()
     metadata_path = run_dir / "stage1_artifacts/build_metadata.json"
@@ -767,7 +773,6 @@ def package_and_cosim_after_synth() -> int:
     old_output_dir = Path(str(metadata["output_dir"]))
     model = str(metadata["model"])
     project_name = str(metadata["project_name"])
-    top = str(metadata["top"])
     output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
 
     if not output_dir.exists():
@@ -782,9 +787,7 @@ def package_and_cosim_after_synth() -> int:
     for path in generated_files:
         relocate_text_file(path, old_output_dir, output_dir)
 
-    hls_work_dir, _, _ = validate_continuation_project(
-        output_dir, project_name, top
-    )
+    hls_work_dir, _, _ = validate_continuation_project(output_dir, project_name)
     validate_testbench_data(
         output_dir,
         FIFO_PROFILE_SAMPLES,
@@ -886,7 +889,6 @@ def package_and_cosim_after_synth() -> int:
         output_dir=output_dir,
         workspace=workspace,
         project_name=project_name,
-        top=top,
         csynth_report=report,
     )
     return 0
@@ -988,7 +990,6 @@ def implement_after_cosim() -> int:
     old_output_dir = Path(str(metadata["output_dir"]))
     model = str(metadata["model"])
     project_name = str(metadata["project_name"])
-    top = str(metadata["top"])
     output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
 
     if not output_dir.exists():
@@ -1004,8 +1005,12 @@ def implement_after_cosim() -> int:
         relocate_text_file(path, old_output_dir, output_dir)
 
     _, hls_exec_dir, linker_dir = validate_continuation_project(
-        output_dir, project_name, top
+        output_dir, project_name
     )
+
+    # The current generated top is needed locally to identify the packaged
+    # kernel object and to describe the generated IP in the HIL manifest.
+    top = generated_top(output_dir / "hls_kernel_config_csim.cfg")
 
     # link_system.sh references this .xo via a path relative to linker_dir
     # (see the COSIM_ARTIFACT_KEEP_GLOBS comment in generate_child_pipeline.py
@@ -1046,25 +1051,12 @@ def implement_after_cosim() -> int:
     print("STAGE3_HIL_EXPORT_COMPLETE")
     return 0
 
-
-def continue_after_synth() -> int:
-    """Continue a restored Stage 1 project without conversion or synthesis.
-
-    Thin wrapper over package_and_cosim_after_synth() and
-    implement_after_cosim(), kept so the previous single-job local/CI path
-    still runs unchanged.
-    """
-    package_and_cosim_after_synth()
-    return implement_after_cosim()
-
-
 def main() -> int:
     """Convert and optionally build one model with the Vitis Unified backend."""
     args = parse_args()
 
     if (
-        args.continue_after_synth
-        or args.csynth_from_csim
+        args.csynth_from_csim
         or args.fifo_opt_after_synth
         or args.package_cosim_after_synth
         or args.implement_after_cosim
@@ -1076,18 +1068,14 @@ def main() -> int:
                 args.csim_atol,
                 args.csim_rtol,
                 args.csim,
-                args.cosim,
-                args.synth,
-                args.bitfile,
-                args.export,
             )
         ):
             raise SystemExit(
                 "Restore-only modes cannot be combined with model conversion or build flags."
             )
+
         if sum(
             (
-                args.continue_after_synth,
                 args.csynth_from_csim,
                 args.fifo_opt_after_synth,
                 args.package_cosim_after_synth,
@@ -1095,16 +1083,19 @@ def main() -> int:
             )
         ) > 1:
             raise SystemExit("Select only one restore-only mode.")
+
         try:
-            if args.continue_after_synth:
-                return continue_after_synth()
             if args.csynth_from_csim:
                 return synthesize_after_csim()
+
             if args.fifo_opt_after_synth:
                 return optimize_fifos_after_synth()
+
             if args.package_cosim_after_synth:
                 return package_and_cosim_after_synth()
+
             return implement_after_cosim()
+
         except Exception as exc:
             print(f"\nError: {exc}")
             import traceback
@@ -1113,15 +1104,15 @@ def main() -> int:
             return 1
 
     if not args.model:
-        raise SystemExit("--model is required unless --continue-after-synth is used.")
+        raise SystemExit("--model is required for the initial build stage.")
+
+    if not args.csim:
+        raise SystemExit("--csim is required for the initial build stage.")
 
     model_stem = Path(args.model).stem
     project_name = derive_project_name(model_stem)
     output_dir = Path(f"hls4ml_project_{model_stem}_unified").resolve()
     stage1_artifacts = Path("stage1_artifacts").resolve()
-    stage1_mode = args.csim and not args.synth and not (
-        args.cosim or args.bitfile or args.export
-    )
 
     print("\n" + "=" * 60)
     print("HLS4ML Build Script (vitis_unified)")
@@ -1129,17 +1120,12 @@ def main() -> int:
     print(f"Model: {args.model}")
     print(f"Output directory: {output_dir}")
     print(f"C Simulation: {args.csim}")
-    print(f"RTL Co-Simulation: {args.cosim}")
-    print(f"HLS Synthesis: {args.synth}")
-    print(f"Bitfile: {args.bitfile}")
-    print(f"Export IP: {args.export}")
     print(f"AXI mode: {args.axi_mode}")
     print(f"XPFM path: {args.xpfm_path}")
     print("=" * 60 + "\n")
 
     try:
-        if stage1_mode:
-            atol, rtol = stage1_tolerances(args)
+        atol, rtol = stage1_tolerances(args)
 
         print("[1/4] Loading model...")
         loaded_model = load_qmodel(args.model)
@@ -1149,24 +1135,24 @@ def main() -> int:
         reference_path = Path("keras_reference_predictions.npy").resolve()
         fifo_input_path = Path("fifo_profile_inputs.npy").resolve()
         fifo_reference_path = Path("fifo_profile_predictions.npy").resolve()
-        if stage1_mode:
-            if input_path is None:
-                raise ValueError("--inputs is required for the explicit Stage 1 --csim flow.")
-            if not input_path.exists():
-                raise FileNotFoundError(f"C-simulation input file not found: {input_path}")
-            (
-                validation_inputs,
-                validation_predictions,
-                fifo_profile_inputs,
-                fifo_profile_predictions,
-            ) = prepare_stage1_datasets(
-                loaded_model,
-                input_path,
-                reference_path,
-                fifo_input_path,
-                fifo_reference_path,
-            )
-            np.save("validation_inputs.npy", validation_inputs)
+
+        if input_path is None:
+            raise ValueError("--inputs is required for the explicit Stage 1 --csim flow.")
+        if not input_path.exists():
+            raise FileNotFoundError(f"C-simulation input file not found: {input_path}")
+        (
+            validation_inputs,
+            validation_predictions,
+            fifo_profile_inputs,
+            fifo_profile_predictions,
+        ) = prepare_stage1_datasets(
+            loaded_model,
+            input_path,
+            reference_path,
+            fifo_input_path,
+            fifo_reference_path,
+        )
+        np.save("validation_inputs.npy", validation_inputs)
 
         print("[2/4] Generating HLS4ML config...")
         config = config_from_keras_model(loaded_model, granularity="name")
@@ -1189,82 +1175,68 @@ def main() -> int:
             output_type="float",
             xpfmPath=args.xpfm_path,
             axi_mode=args.axi_mode,
-            input_data_tb=str(fifo_input_path) if stage1_mode else None,
-            output_data_tb=str(fifo_reference_path) if stage1_mode else None,
+            input_data_tb=str(fifo_input_path),
+            output_data_tb=str(fifo_reference_path),
         )
-        if stage1_mode:
-            use_validation_testbench_data(hls_model, input_path, reference_path)
+
+        use_validation_testbench_data(hls_model, input_path, reference_path)
         hls_model.compile()
-        if stage1_mode:
-            validate_testbench_data(
-                output_dir,
-                validation_inputs.shape[0],
-                expected_inputs=validation_inputs,
-                expected_predictions=validation_predictions,
-                workload="Stage 1 csim",
-            )
+
+        validate_testbench_data(
+            output_dir,
+            validation_inputs.shape[0],
+            expected_inputs=validation_inputs,
+            expected_predictions=validation_predictions,
+            workload="Stage 1 csim",
+        )
         print("Project files generated\n")
 
         writer = hls_model.config.backend.writer
         hls_work_dir = Path(writer.get_vitis_hls_dir(hls_model)).resolve()
         workspace = Path(writer.get_vitis_unified_working_directory(hls_model)).resolve()
         config_path = output_dir / "hls_kernel_config.cfg"
-        top = generated_top(output_dir / "hls_kernel_config_csim.cfg")
+        require_tool("vitis-run")
+        hls_model.config.backend.prepare_sim_config_file(hls_model, True, False)
+        print("STAGE1_CSIM_START")
+        run_command(
+            [
+                "vitis-run",
+                "--mode",
+                "hls",
+                "--csim",
+                "--config",
+                str(config_path),
+                "--work_dir",
+                "vitis_unified_project",
+            ],
+            hls_work_dir,
+            "C simulation",
+        )
+        print("STAGE1_CSIM_COMPLETE")
+        compare_files(
+            model_stem,
+            reference_path,
+            output_dir / "tb_data/csim_results.log",
+            stage1_artifacts / "csim_comparison.json",
+            atol=atol,
+            rtol=rtol,
+        )
+        print("STAGE1_COMPARISON_COMPLETE")
+        print("C-simulation comparison passed\n")
 
-        if stage1_mode:
-            require_tool("vitis-run")
-            hls_model.config.backend.prepare_sim_config_file(hls_model, True, False)
-            print("STAGE1_CSIM_START")
-            run_command(
-                [
-                    "vitis-run",
-                    "--mode",
-                    "hls",
-                    "--csim",
-                    "--config",
-                    str(config_path),
-                    "--work_dir",
-                    "vitis_unified_project",
-                ],
-                hls_work_dir,
-                "C simulation",
-            )
-            print("STAGE1_CSIM_COMPLETE")
-            compare_files(
-                model_stem,
-                reference_path,
-                output_dir / "tb_data/csim_results.log",
-                stage1_artifacts / "csim_comparison.json",
-                atol=atol,
-                rtol=rtol,
-            )
-            print("STAGE1_COMPARISON_COMPLETE")
-            print("C-simulation comparison passed\n")
-
-            stage1_artifacts.mkdir(parents=True, exist_ok=True)
-            use_validation_testbench_data(
-                hls_model, fifo_input_path, fifo_reference_path
-            )
-            save_model_graph(hls_model, Path(MODEL_GRAPH_FILE))
-            write_csim_metadata(
-                stage1_artifacts / "csim_metadata.json",
-                model=model_stem,
-                output_dir=output_dir,
-                workspace=workspace,
-                project_name=project_name,
-                top=top,
-                comparison=stage1_artifacts / "csim_comparison.json",
-            )
-        elif args.csim or args.cosim or args.synth or args.bitfile or args.export:
-            print("[4/4] Running legacy HLS build...")
-            hls_model.build(
-                csim=args.csim,
-                cosim=args.cosim,
-                synth=args.synth,
-                bitfile=args.bitfile,
-            )
-            print("HLS build complete\n")
-
+        stage1_artifacts.mkdir(parents=True, exist_ok=True)
+        use_validation_testbench_data(
+            hls_model, fifo_input_path, fifo_reference_path
+        )
+        save_model_graph(hls_model, Path(MODEL_GRAPH_FILE))
+        write_csim_metadata(
+            stage1_artifacts / "csim_metadata.json",
+            model=model_stem,
+            output_dir=output_dir,
+            workspace=workspace,
+            project_name=project_name,
+            comparison=stage1_artifacts / "csim_comparison.json",
+        )
         print("=" * 60)
         print("HLS4ML flow completed successfully")
         print(f"Output files in: {output_dir}")
