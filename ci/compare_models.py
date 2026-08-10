@@ -297,6 +297,13 @@ def report_paths(model_dir: Path) -> dict[str, Path | None]:
         "pynq_driver": export_dir / "axi_stream_driver.py",
         "bit_file": export_dir / "system.bit",
         "hwh_file": export_dir / "system.hwh",
+        # Stage 4 (HIL) validates and consumes these directly from
+        # ci_artifacts/<model>/ - see ci/hil_handoff.py and
+        # finalize_hil_export() in hls4ml_build.py, which is what actually
+        # assembles this self-contained export/ directory.
+        "hil_manifest": export_dir / "hil_manifest.json",
+        "tb_input_features": export_dir / "tb_input_features.dat",
+        "tb_output_predictions": export_dir / "tb_output_predictions.dat",
     }
 
 
@@ -381,6 +388,10 @@ def main() -> None:
             "pynq_drivers": stage_many([paths["pynq_driver"]]),
             "bit_files": stage_many([paths["bit_file"]]),
             "hwh_files": stage_many([paths["hwh_file"]]),
+            "hil_manifest_files": stage_many([paths["hil_manifest"]]),
+            "hil_test_vector_files": stage_many(
+                [paths["tb_input_features"], paths["tb_output_predictions"]]
+            ),
         }
 
         rows.append({**metrics, **sources})

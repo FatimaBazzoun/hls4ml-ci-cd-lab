@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from ci import compare_models
 from ci.hil_handoff import REQUIRED_FILES, validate_handoff
 
 
@@ -29,6 +32,52 @@ class HilHandoffTests(unittest.TestCase):
         }
         (root / "hil_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         return root
+
+    def make_stage3_export(self, root: Path, model: str = "demo") -> Path:
+        project = root / "results" / model / f"hls4ml_project_{model}_unified"
+        export = project / "export"
+        reports = project / "final_reports"
+        export.mkdir(parents=True)
+        reports.mkdir(parents=True)
+        (reports / "impl_1_full_util_routed.rpt").write_text("fixture\n", encoding="utf-8")
+        (reports / "impl_1_test_timing_summary_routed.rpt").write_text(
+            "fixture\n", encoding="utf-8"
+        )
+        self.make_handoff(export, model)
+        return export
+
+    def run_compare_models(self, root: Path) -> None:
+        old_cwd = Path.cwd()
+        try:
+            os.chdir(root)
+            with mock.patch.object(
+                compare_models, "parse_utilization", return_value={"impl_lut": "1"}
+            ), mock.patch.object(
+                compare_models, "parse_timing_summary", return_value={"wns_ns": "0.1"}
+            ):
+                compare_models.main()
+        finally:
+            os.chdir(old_cwd)
+
+    def test_stage3_export_is_staged_as_complete_valid_hil_handoff(self) -> None:
+        required = set(REQUIRED_FILES)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_stage3_export(root)
+            self.run_compare_models(root)
+            staged = root / "ci_artifacts" / "demo"
+            self.assertEqual(required, {path.name for path in staged.iterdir()} & required)
+            self.assertTrue(validate_handoff(staged, "demo").ok)
+
+        for missing_name in sorted(required):
+            with self.subTest(missing=missing_name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                export = self.make_stage3_export(root)
+                (export / missing_name).unlink()
+                self.run_compare_models(root)
+                validation = validate_handoff(root / "ci_artifacts" / "demo", "demo")
+                self.assertFalse(validation.ok)
+                self.assertIn(missing_name, validation.missing_files)
 
     def test_complete_handoff(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

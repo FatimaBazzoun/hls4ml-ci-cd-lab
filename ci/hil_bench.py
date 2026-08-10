@@ -37,6 +37,7 @@ import argparse
 import importlib.util
 import json
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Callable
@@ -566,6 +567,10 @@ def main() -> int:
         except hil_harness.CernPowerError as exc:
             # Power is optional for job survival. Retain the pre-existing generic
             # hwmon implementation only as an explicitly diagnostic fallback.
+            print(
+                f"WARNING: CERN synchronized power unavailable: {exc}",
+                file=sys.stderr,
+            )
             power_provider = hil_power.select_power_provider(args.power_coverage)
             idle_samples: list[float] = []
             if power_provider.discover():

@@ -34,8 +34,16 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from ci import hil_harness, hil_ssh
-from ci.hil_handoff import validate_handoff
+try:
+    from ci import hil_harness, hil_ssh
+    from ci.hil_handoff import validate_handoff
+except ImportError:
+    # GitLab executes this file as ``python3 ci/hil_run.py``. In that mode
+    # sys.path[0] is ci/ rather than the repository root, so import siblings
+    # directly. Package imports remain preferable for tests and -m usage.
+    import hil_harness
+    import hil_ssh
+    from hil_handoff import validate_handoff
 
 BOARD_SIDE_SCRIPTS = ("hil_bench.py", "hil_power.py", "hil_harness.py")
 SCHEMA_VERSION = 1

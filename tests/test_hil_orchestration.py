@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,6 +150,32 @@ class FakeBoardTransport:
 
 
 class HilOrchestrationTests(unittest.TestCase):
+    def test_generated_script_invocation_can_import_ci_siblings(self) -> None:
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifacts = root / "ci_artifacts"
+            artifacts.mkdir()
+            (artifacts / "model_comparison.json").write_text("[]\n", encoding="utf-8")
+            environment = dict(os.environ)
+            for name in (
+                "ZCU102_HOST",
+                "ZCU102_USER",
+                "ZCU102_SSH_KEY",
+                "ZCU102_KNOWN_HOSTS",
+            ):
+                environment.pop(name, None)
+            result = subprocess.run(
+                [sys.executable, str(repository / "ci/hil_run.py")],
+                cwd=root,
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("ModuleNotFoundError", result.stderr)
+
     def make_handoff(self, artifacts: Path, model: str, *, complete: bool = True) -> None:
         model_dir = artifacts / model
         model_dir.mkdir(parents=True)
