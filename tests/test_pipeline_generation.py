@@ -608,6 +608,37 @@ class PipelineGenerationTests(unittest.TestCase):
             pipeline["render_results"]["script"][0],
         )
 
+    def test_hil_job_serializes_access_to_named_board(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        self.assertEqual(
+            pipeline["hil_run"]["resource_group"],
+            "zcu102-${ZCU102_BOARD_ID}",
+        )
+        lock = pipeline["hil_run"]["resource_group"]
+        self.assertNotIn("ZCU102_HOST", lock)
+        self.assertNotIn("ZCU102_USER", lock)
+        self.assertNotIn("ZCU102_SSH_KEY", lock)
+
+    def test_hil_and_results_jobs_preserve_stage4_json_artifacts(self) -> None:
+        _, pipeline = self.generate(["models/example.h5"])
+        hil_job = pipeline["hil_run"]
+        self.assertEqual(
+            hil_job["artifacts"]["paths"],
+            ["ci_artifacts/hil/hil_results.json"],
+        )
+        self.assertEqual(hil_job["artifacts"]["when"], "always")
+        self.assertEqual(hil_job["artifacts"]["expire_in"], "2 days")
+
+        render_job = pipeline["render_results"]
+        self.assertEqual(
+            render_job["needs"],
+            [
+                {"job": "compare_models", "artifacts": True},
+                {"job": "hil_run", "artifacts": True},
+            ],
+        )
+        self.assertIn("--hil ci_artifacts/hil/hil_results.json", render_job["script"][0])
+
     def test_cosim_allowlist_covers_everything_implementation_restores(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
         artifacts = pipeline["cosim_example"]["artifacts"]

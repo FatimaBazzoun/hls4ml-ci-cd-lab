@@ -460,6 +460,14 @@ def main() -> None:
             "  image: $VITIS_IMAGE",
             "  tags:",
             "    - ${HLS4ML_RUNNER_TAG}",
+            # The ZCU102 is a single shared physical board: this makes GitLab
+            # serialize hil_run jobs across concurrent pipelines that target
+            # the same board, instead of two pipelines racing to program it.
+            # ZCU102_BOARD_ID is a non-secret board identifier (validated by
+            # ci/hil_ssh.py's validate_board_id() at run time), never the
+            # credentials used to reach it - resource_group names must stay
+            # deterministic and must not depend on secrets.
+            "  resource_group: zcu102-${ZCU102_BOARD_ID}",
             "  needs:",
             "    - job: compare_models",
             "      artifacts: true",
@@ -467,8 +475,12 @@ def main() -> None:
             "    - python3 ci/hil_run.py",
             "  artifacts:",
             "    when: always",
+            "    expire_in: 2 days",
             "    paths:",
-            "      - ci_artifacts/model_comparison.json",
+            # Retain only the merged Stage 4 -> Stage 5 contract. Per-model
+            # files remain useful during the job for crash-safe persistence,
+            # but duplicating them in GitLab artifacts adds no downstream value.
+            "      - ci_artifacts/hil/hil_results.json",
             "",
             "render_results:",
             "  stage: results",
@@ -476,10 +488,12 @@ def main() -> None:
             "  tags:",
             "    - ${HLS4ML_RUNNER_TAG}",
             "  needs:",
+            "    - job: compare_models",
+            "      artifacts: true",
             "    - job: hil_run",
             "      artifacts: true",
             "  script:",
-            "    - python3 ci/render_dashboard.py --input ci_artifacts/model_comparison.json --template ci/dashboard_template.html --output ci_artifacts/dashboard.html",
+            "    - python3 ci/render_dashboard.py --input ci_artifacts/model_comparison.json --hil ci_artifacts/hil/hil_results.json --template ci/dashboard_template.html --output ci_artifacts/dashboard.html",
             "    - dash_date=\"$(date -u +%d.%m.%Y)\"",
             "    - dash_hash=\"$(printf '%s' \"${CI_COMMIT_SHORT_SHA:-$CI_COMMIT_SHA}\" | cut -c1-8)\"",
             "    - dash_name=\"${dash_date}_${dash_hash}.html\"",

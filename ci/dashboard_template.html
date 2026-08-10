@@ -215,7 +215,7 @@
 
         function populateGroupedTable(data) {
             const metaKeys = ["model"];
-            const hilKeys = ["hil_sample_throughput", "hil_pixel_throughput", "hil_latency", "hil_error_mae", "hil_error_mse"];
+            const hilKeys = ["hil_status", "hil_reason", "hil_inferences_per_second", "hil_pixels_per_second", "hil_pixels_per_image", "hil_latency_mean_us", "hil_latency_p95_us", "hil_error_mae", "hil_error_mse", "hil_measured_power_status", "hil_measured_power_coverage", "hil_measured_idle_power_w", "hil_measured_active_power_w", "hil_measured_peak_power_w", "hil_measured_dynamic_power_w", "hil_measured_pixels_per_second_per_watt", "hil_measured_pixels_per_second_per_dynamic_watt"];
             const resourceKeys = ["impl_lut", "impl_bram36", "impl_bram18", "impl_uram", "impl_ff", "impl_dsp"];
             const timingKeys = ["wns_ns", "clk_period_ns", "clk_freq_mhz", "hls_ii_min", "hls_ii_max", "hls_latency_min_us", "hls_latency_avg_us", "hls_latency_max_us"];
             const powerKeys = ["power_total_w", "power_dynamic_w", "power_static_w"];
@@ -265,7 +265,7 @@
                     }
                     let cellClass = "";
                     if (key === "model") cellClass = "font-mono text-xs text-slate-400";
-                    if (key === "hil_sample_throughput" || key === "hil_pixel_throughput") cellClass = "font-bold text-white";
+                    if (key === "hil_inferences_per_second" || key === "hil_pixels_per_second") cellClass = "font-bold text-white";
                     return `<td class="px-4 py-2 border-b border-slate-700/50 ${cellClass}">${val}</td>`;
                 }).join("");
                 return `<tr class="hover:bg-slate-850 transition-colors">${cells}</tr>`;
@@ -389,11 +389,13 @@
             const processed = data.map((d) => {
                 const latUs = parseUs(d.hls_latency_avg_us);
                 const pwr = safeFloat(d.power_total_w);
-                const sampleThr = safeFloat(d.hil_sample_throughput) ?? safeFloat(d.hil_throughput);
+                const sampleThr = safeFloat(d.hil_inferences_per_second);
                 const inferredPixels = pixelsFromShape(d.model_input_shape);
-                const pixelsPerSample = safeFloat(d.hil_pixels_per_sample) ?? inferredPixels;
-                const pixelThr = safeFloat(d.hil_pixel_throughput) ?? ((sampleThr && pixelsPerSample) ? sampleThr * pixelsPerSample : null);
-                const pixelEff = (pixelThr && pwr) ? (pixelThr / pwr) : null;
+                const pixelsPerSample = safeFloat(d.hil_pixels_per_image) ?? inferredPixels;
+                const pixelThr = safeFloat(d.hil_pixels_per_second);
+                // Stage 4 computes this only from defensible measured HIL
+                // power. Never divide by Vivado's synthesis power estimate.
+                const pixelEff = safeFloat(d.hil_measured_pixels_per_second_per_watt);
                 const totalBram = parseInt(d.impl_bram18 || 0, 10) + parseInt(d.impl_bram36 || 0, 10);
                 return { ...d, sampleThr, pixelsPerSample, pixelThr, pixelEff, latUs, totalBram, pwr };
             });

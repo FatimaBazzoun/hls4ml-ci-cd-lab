@@ -20,8 +20,8 @@ release package does not include trained model files or NumPy test vectors.
 3. Add `.h5` or `.keras` models to `models/`.
 4. Add optional HIL test vectors as `X_test_<model>.npy`,
    `y_test_<model>.npy`, and `labels_test_<model>.npy`.
-5. Configure `ZCU102_HOST`, `ZCU102_USER`, and `ZCU102_SSH_KEY` if you want
-   hardware-in-the-loop benchmarks.
+5. Configure `ZCU102_HOST`, `ZCU102_USER`, `ZCU102_SSH_KEY`, and pinned
+   `ZCU102_KNOWN_HOSTS` if you want hardware-in-the-loop benchmarks.
 6. Optionally configure `DASHBOARD_UPLOAD_BASE_URL` and
    `DASHBOARD_PUBLIC_BASE_URL` to publish dashboards outside GitLab artifacts.
 7. Run the GitLab pipeline. Use `TEST_MODELS=model_a.h5,model_b.h5` to limit a
@@ -34,9 +34,11 @@ release package does not include trained model files or NumPy test vectors.
 - Vitis/Vivado 2023.2 container image with Conda under `/opt/conda`.
 - Python 3.10 environment with TensorFlow 2.13, QKeras, hls4ml, numpy, h5py,
   pydigitalwavetools, pyyaml, and pyparsing.
-- Optional ZCU102 target reachable over SSH from the CI runner, with PYNQ under
-  `/home/xilinx` and passwordless `sudo -n` for the commands used by
-  `ci/hil_run.py`.
+- Optional ZCU102 target reachable over SSH from the CI runner. The configured
+  normal user must be able to import PYNQ, create files below its own home
+  directory, load the exported overlay, and access its DMA/IP devices without
+  privilege escalation. If the board's PYNQ-capable interpreter is not
+  `python3`, set `ZCU102_REMOTE_PYTHON` to its executable path.
 
 The reference setup used for the poster targeted a Xilinx ZCU102 board with
 PYNQ. Other boards can be used by adapting the hls4ml board, part, platform,
@@ -60,10 +62,41 @@ requirements.
 | `ZCU102_HOST` | unset | ZCU102 hostname or IP address |
 | `ZCU102_USER` | unset | SSH user for the ZCU102 |
 | `ZCU102_SSH_KEY` | unset | Private SSH key as a GitLab file variable or raw key text |
+| `ZCU102_KNOWN_HOSTS` | unset | Required pinned OpenSSH known-host entry, as a GitLab file variable or raw text |
+| `ZCU102_BOARD_ID` | empty | Recommended non-secret physical-board identifier used by the shared-board `resource_group` and result provenance |
+| `ZCU102_REMOTE_PYTHON` | `python3` | Board interpreter that can import PYNQ |
+| `ZCU102_REMOTE_BASE` | `hls4ml_hil` | Relative workspace root beneath the SSH user's home directory |
+| `HIL_WARMUP_ITERATIONS` | `10` | Untimed single-sample warm-up iterations |
+| `HIL_LATENCY_ITERATIONS` | `100` | Timed single-sample latency iterations |
+| `HIL_THROUGHPUT_DURATION_S` | `10.0` | Sustained-throughput measurement duration in seconds |
+| `HIL_IDLE_WINDOW_S` | `5.0` | Idle-power sampling window in seconds |
+| `HIL_POWER_INTERVAL_S` | `0.5` | Generic-hwmon diagnostic fallback interval; CERN's historical monitor uses its pinned zero-sleep sampling mode |
+| `HIL_POWER_COVERAGE_OVERRIDE` | empty | Generic-hwmon diagnostic coverage assertion; it does not alter CERN rail semantics |
 
 If `DASHBOARD_UPLOAD_BASE_URL` is not set, the rendered dashboard stays as a
 GitLab job artifact. If both dashboard URL variables are set, the pipeline
 uploads the dashboard and exposes the public report URL through `report.env`.
+
+HIL runs require all four SSH variables (`ZCU102_HOST`, `ZCU102_USER`,
+`ZCU102_SSH_KEY`, and `ZCU102_KNOWN_HOSTS`). Missing any of them safely skips
+board execution. SSH always uses batch mode, the supplied identity only, and
+`StrictHostKeyChecking=yes`; it never disables host verification. Generate the
+pinned entry from a separately verified board host key and store it as a
+protected GitLab variable. Do not obtain and trust a key from the same
+unverified connection it is intended to authenticate.
+
+The runner creates `hls4ml_hil/<pipeline-id>/<job-id>/<model>` relative to the
+remote user's home directory, transfers the validated Stage 3 handoff there,
+and removes that model directory after success or failure. No CERN or personal
+absolute path is required; all commands run as the configured normal SSH user.
+Overlay/DMA and optional hwmon permissions must be granted narrowly by board
+administration (for example, ownership, a device-specific group, or a udev rule
+for the exact device).
+
+`ZCU102_BOARD_ID` should be set whenever more than one physical board may be
+targeted. The generated `resource_group` is `zcu102-${ZCU102_BOARD_ID}`, so all
+pipelines naming the same board serialize access without including hostnames,
+users, keys, or other credentials in the lock name.
 
 ## Repository Layout
 
@@ -100,7 +133,8 @@ The HIL stage expects matching NumPy files for each model:
 - `models/labels_test_<model_name>.npy`
 
 Models without matching vectors can still be built and included in report
-parsing. The HIL stage marks them as skipped in `model_comparison.json`.
+parsing. The HIL stage records them as skipped in
+`ci_artifacts/hil/hil_results.json` without modifying `model_comparison.json`.
 
 ## Build Configuration
 
@@ -141,21 +175,64 @@ The pipeline has a parent pipeline and a generated child pipeline:
    block the full comparison.
 5. Child `compare_models` parses completed Vitis Unified reports, stages board
    artifacts, and writes `model_comparison.json`.
-6. Child `hil_run` optionally copies artifacts and test vectors to the ZCU102,
-   runs the board benchmark, and merges HIL metrics.
+6. Child `hil_run` validates and copies the Stage 3 export to the ZCU102, runs
+   the board benchmark, and publishes the merged schema-v1
+   `ci_artifacts/hil/hil_results.json` contract for Stage 5.
 7. Child `render_results` renders the HTML dashboard and optionally uploads it.
 
 ## Trust Model
 
 This workflow is intended for self-hosted experimentation on infrastructure you
 control. It loads model files, runs generated build scripts, imports generated
-PYNQ drivers, copies artifacts over SSH, and runs board-side Python with
-`sudo -n`.
+PYNQ drivers, copies artifacts over SSH, and runs board-side Python as the
+configured normal SSH user without privilege escalation.
 
 Only run the full pipeline on trusted model files and trusted merge requests, or
 isolate public contributions on runners without board access, protected
-variables, or other sensitive credentials. Keep `ZCU102_SSH_KEY` and dashboard
-upload URLs protected and masked where your GitLab instance supports that.
+variables, or other sensitive credentials. Keep `ZCU102_SSH_KEY`,
+`ZCU102_KNOWN_HOSTS`, and dashboard upload URLs protected and masked where your
+GitLab instance supports that.
+
+## HIL results and power provenance
+
+Stage 4 retains only `ci_artifacts/hil/hil_results.json` as a GitLab artifact
+for two days. Each schema-v1 model entry contains correctness, latency in
+microseconds, sustained inference/pixel throughput, power status, and
+sensor/harness provenance. Stage 5 exposes accepted measured power under
+`hil_measured_*_power_w` fields. Vivado synthesis estimates remain in the
+separate unprefixed `power_total_w`, `power_dynamic_w`, and `power_static_w`
+fields; they are never used as measured HIL power or as the denominator of a
+measured efficiency value.
+
+The CERN `edge-spaice/deployment-scripts` source is retained as a recognizable
+vendored snapshot at revision
+`db976b86e6dc2378630db62958598e75aeab3acd`. `ci/hil_harness.py` verifies its
+revision and SHA-256 manifest and selects an explicit minimal board payload;
+users, CI, and the board do not need a second clone or CERN login. The prebuilt
+ARM64 binary remains excluded pending redistribution/binary-policy approval;
+instead, the pinned `power_monitor_og.c` is compiled with `gcc` inside each
+temporary board workspace. The adapter runs that monitor, writes CERN monotonic
+markers, and directly invokes the pinned synchronized analyzer. The generic
+Linux hwmon implementation remains diagnostic fallback only.
+
+The historical CERN summary actually uses the monitor's logged `Total Power`
+column (PS+PL+MGT) as its watts and pixels/s/W denominator; the pinned analyzer
+reproduces the archived benchmark rows. HIL preserves that behavior under the
+explicit coverage name `cern_zcu102_historical_ps_pl_mgt_aggregate`, records
+PS/PL/MGT separately, and states that it is not confirmed total-board power.
+No rail membership or aggregation is corrected locally without an approved
+measurement-boundary decision.
+
+No explicit redistribution license was found in the inspected CERN revision.
+The vendored snapshot preserves origin and hashes but does not claim permission;
+maintainers must confirm redistribution, attribution, and binary policy before
+release or merge.
+
+Real-board acceptance is still pending. Unit and mocked-orchestration tests do
+not prove SSH reachability, the selected interpreter's PYNQ installation,
+normal-user overlay/DMA permissions, actual hwmon rail availability or
+coverage, or numerical/timing behavior on the physical ZCU102. Those checks
+must be completed by a controlled one-model hardware smoke test.
 
 ## Generating Demo Models
 
