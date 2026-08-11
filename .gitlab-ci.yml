@@ -11,14 +11,6 @@ variables:
   DASHBOARD_PUBLIC_BASE_URL: ""
   DASHBOARD_UPLOAD_BASE_URL: ""
 
-validate_model_name:
-  stage: .pre
-  image: $VITIS_IMAGE
-  tags:
-    - ${HLS4ML_RUNNER_TAG}
-  script:
-    - python3 ci/validate_model_name.py
-
 check:
   stage: check
   image: $VITIS_IMAGE

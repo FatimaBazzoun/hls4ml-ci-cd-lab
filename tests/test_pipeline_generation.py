@@ -13,6 +13,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = REPO_ROOT / "ci/generate_child_pipeline.py"
 BUILD_SCRIPT = REPO_ROOT / "hls4ml_build.py"
+ROOT_PIPELINE = REPO_ROOT / ".gitlab-ci.yml"
 
 
 class PipelineGenerationTests(unittest.TestCase):
@@ -35,6 +36,11 @@ class PipelineGenerationTests(unittest.TestCase):
                 encoding="utf-8"
             )
             return text, yaml.safe_load(text)
+
+    def test_root_pipeline_has_no_model_name_length_precheck(self) -> None:
+        pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
+        self.assertNotIn("validate_model_name", pipeline)
+        self.assertNotIn("ci/validate_model_name.py", ROOT_PIPELINE.read_text(encoding="utf-8"))
 
     def test_four_models_create_four_parallel_chains(self) -> None:
         models = [
