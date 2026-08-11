@@ -23,6 +23,7 @@ from tensorflow import keras
 
 import hls4ml
 import hls4ml_build
+from ci import testbench_data
 
 
 class FmlWorkaroundTests(unittest.TestCase):
@@ -60,7 +61,7 @@ class FmlWorkaroundTests(unittest.TestCase):
             work_dir = Path(directory)
             keras_model, hls_model = self._build_model_graph(work_dir)
             input_path, output_path = self._make_testbench_files(work_dir, keras_model)
-            hls4ml_build.use_validation_testbench_data(hls_model, input_path, output_path)
+            testbench_data.use_validation_testbench_data(hls_model, input_path, output_path)
 
             fml_path = work_dir / "model_graph.fml"
             hls4ml_build.save_model_graph(hls_model, fml_path)
@@ -75,7 +76,7 @@ class FmlWorkaroundTests(unittest.TestCase):
             work_dir = Path(directory)
             keras_model, hls_model = self._build_model_graph(work_dir)
             input_path, output_path = self._make_testbench_files(work_dir, keras_model)
-            hls4ml_build.use_validation_testbench_data(hls_model, input_path, output_path)
+            testbench_data.use_validation_testbench_data(hls_model, input_path, output_path)
 
             fml_path = work_dir / "model_graph.fml"
             hls4ml_build.save_model_graph(hls_model, fml_path)
@@ -90,7 +91,7 @@ class FmlWorkaroundTests(unittest.TestCase):
             work_dir = Path(directory)
             keras_model, hls_model = self._build_model_graph(work_dir)
             input_path, output_path = self._make_testbench_files(work_dir, keras_model)
-            hls4ml_build.use_validation_testbench_data(hls_model, input_path, output_path)
+            testbench_data.use_validation_testbench_data(hls_model, input_path, output_path)
 
             fml_path = work_dir / "model_graph.fml"
             hls4ml_build.save_model_graph(hls_model, fml_path)

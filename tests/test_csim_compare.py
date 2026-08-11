@@ -11,7 +11,7 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
-from ci import vitis_tools
+from ci import testbench_data, vitis_tools
 from ci.csim_compare import compare_files, compare_outputs, parse_tolerance
 
 
@@ -48,7 +48,7 @@ class CsimComparisonTests(unittest.TestCase):
                 np.allclose(parsed, predictions, rtol=0, atol=0),
                 "the regression values must demonstrate the old exact comparison failure",
             )
-            hls4ml_build.validate_testbench_data(
+            testbench_data.validate_testbench_data(
                 output_dir,
                 2,
                 expected_inputs=inputs,
@@ -57,7 +57,7 @@ class CsimComparisonTests(unittest.TestCase):
             )
             np.testing.assert_array_equal(
                 parsed,
-                hls4ml_build.writer_normalized_testbench_data(predictions),
+                testbench_data.writer_normalized_testbench_data(predictions),
             )
 
     def test_writer_normalization_still_rejects_changed_value(self) -> None:
@@ -70,7 +70,7 @@ class CsimComparisonTests(unittest.TestCase):
             self.write_testbench_data(output_dir, inputs, changed)
 
             with self.assertRaisesRegex(ValueError, "intended first and last samples"):
-                hls4ml_build.validate_testbench_data(
+                testbench_data.validate_testbench_data(
                     output_dir,
                     2,
                     expected_inputs=inputs,
@@ -88,7 +88,7 @@ class CsimComparisonTests(unittest.TestCase):
             self.write_testbench_data(output_dir, inputs, stale)
 
             with self.assertRaisesRegex(ValueError, "intended first and last samples"):
-                hls4ml_build.validate_testbench_data(
+                testbench_data.validate_testbench_data(
                     output_dir,
                     1000,
                     expected_inputs=inputs,
@@ -111,7 +111,7 @@ class CsimComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     ValueError, "intended first and last samples"
                 ):
-                    hls4ml_build.validate_testbench_data(
+                    testbench_data.validate_testbench_data(
                         output_dir,
                         4,
                         expected_inputs=inputs,
@@ -126,13 +126,13 @@ class CsimComparisonTests(unittest.TestCase):
             output_dir = Path(directory)
             self.write_testbench_data(output_dir, inputs[:3], predictions[:3])
             with self.assertRaisesRegex(ValueError, "has 3 rows; expected 4"):
-                hls4ml_build.validate_testbench_data(
+                testbench_data.validate_testbench_data(
                     output_dir, 4, expected_inputs=inputs, workload="Stage 1 csim"
                 )
 
             self.write_testbench_data(output_dir, inputs[:, :1], predictions)
             with self.assertRaisesRegex(ValueError, "has 1 columns; expected 2"):
-                hls4ml_build.validate_testbench_data(
+                testbench_data.validate_testbench_data(
                     output_dir,
                     4,
                     expected_inputs=inputs,
@@ -146,7 +146,7 @@ class CsimComparisonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output_dir = Path(directory)
             self.write_testbench_data(output_dir, inputs, predictions)
-            hls4ml_build.validate_testbench_data(
+            testbench_data.validate_testbench_data(
                 output_dir,
                 4,
                 expected_inputs=inputs,
@@ -201,11 +201,11 @@ class CsimComparisonTests(unittest.TestCase):
             hls_model = FaithfulWriterModel(
                 output_dir, fifo_input_path, fifo_prediction_path
             )
-            hls4ml_build.use_validation_testbench_data(
+            testbench_data.use_validation_testbench_data(
                 hls_model, full_input_path, full_prediction_path
             )
             hls_model.compile()
-            hls4ml_build.validate_testbench_data(
+            testbench_data.validate_testbench_data(
                 output_dir,
                 1000,
                 expected_inputs=validation_inputs,
@@ -433,7 +433,7 @@ class CsimComparisonTests(unittest.TestCase):
                 validation_predictions,
                 fifo_profile_inputs,
                 fifo_profile_predictions,
-            ) = hls4ml_build.prepare_stage1_datasets(
+            ) = testbench_data.prepare_stage1_datasets(
                 model,
                 input_path,
                 reference_path,
@@ -471,7 +471,7 @@ class CsimComparisonTests(unittest.TestCase):
 
         config = SimpleNamespace(config={"InputData": "fifo", "OutputPredictions": "fifo"})
         hls_model = SimpleNamespace(config=config)
-        hls4ml_build.use_validation_testbench_data(
+        testbench_data.use_validation_testbench_data(
             hls_model, Path("validation.npy"), Path("reference.npy")
         )
         self.assertEqual(config.config["InputData"], "validation.npy")
@@ -489,7 +489,7 @@ class CsimComparisonTests(unittest.TestCase):
             (tb_data / "tb_output_predictions.dat").write_text(
                 full_rows, encoding="utf-8"
             )
-            hls4ml_build.validate_testbench_data(
+            testbench_data.validate_testbench_data(
                 output_dir, 1000, workload="Stage 1 csim"
             )
 
@@ -497,7 +497,7 @@ class CsimComparisonTests(unittest.TestCase):
                 "\n".join("1 2" for _ in range(5)) + "\n", encoding="utf-8"
             )
             with self.assertRaisesRegex(ValueError, "has 5 rows; expected 1000"):
-                hls4ml_build.validate_testbench_data(
+                testbench_data.validate_testbench_data(
                     output_dir, 1000, workload="Stage 1 csim"
                 )
 
@@ -517,7 +517,7 @@ class CsimComparisonTests(unittest.TestCase):
                 "".join(prediction_rows), encoding="utf-8"
             )
 
-            hls4ml_build.replace_with_downstream_testbench(
+            testbench_data.replace_with_downstream_testbench(
                 output_dir, inputs, predictions
             )
 
