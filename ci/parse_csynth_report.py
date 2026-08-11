@@ -56,40 +56,27 @@ def valid_synthesis_report(path: Path) -> ET.Element | None:
     return root
 
 
-def locate_report(workspace: Path) -> tuple[Path, ET.Element]:
-    """Locate the single valid synthesis report beneath a workspace."""
-    valid: list[tuple[Path, ET.Element]] = []
-    for path in sorted(workspace.rglob("*.xml")):
-        root = valid_synthesis_report(path)
-        if root is not None:
-            valid.append((path, root))
-
-    if not valid:
-        raise ValueError(
-            f"No valid C-synthesis XML report was found beneath {workspace}."
-        )
-
-    if len(valid) == 1:
-        return valid[0][0], valid[0][1]
-
-    candidates = "\n".join(f" - {item[0]}" for item in valid)
-    raise ValueError(
-        "Several valid C-synthesis XML reports were found and cannot be "
-        f"identified safely:\n{candidates}"
-    )
+def load_synthesis_report(report_path: Path) -> ET.Element:
+    """Load one explicitly identified C-synthesis report."""
+    if not report_path.is_file():
+        raise FileNotFoundError(f"C-synthesis XML report not found: {report_path}")
+    root = valid_synthesis_report(report_path)
+    if root is None:
+        raise ValueError(f"Invalid C-synthesis XML report: {report_path}")
+    return root
 
 
 def parse_and_preserve(
     *,
     model: str,
     output_dir: Path,
-    workspace: Path,
+    report_path: Path,
     artifact_dir: Path,
     job_root: Path,
     report_label: str | None = None,
 ) -> dict[str, object]:
-    """Locate a report, copy it unchanged, and write normalized JSON."""
-    report_path, root = locate_report(workspace)
+    """Validate an explicit report, copy it unchanged, and write normalized JSON."""
+    root = load_synthesis_report(report_path)
     reports_dir = artifact_dir / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     prefix = f"{report_label}_" if report_label else ""
@@ -119,7 +106,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--output-dir", required=True, type=Path)
-    parser.add_argument("--workspace", required=True, type=Path)
+    parser.add_argument("--report-path", required=True, type=Path)
     parser.add_argument("--artifact-dir", required=True, type=Path)
     parser.add_argument("--job-root", default=".", type=Path)
     return parser.parse_args()
@@ -131,7 +118,7 @@ def main() -> int:
     parse_and_preserve(
         model=args.model,
         output_dir=args.output_dir,
-        workspace=args.workspace,
+        report_path=args.report_path,
         artifact_dir=args.artifact_dir,
         job_root=args.job_root,
     )

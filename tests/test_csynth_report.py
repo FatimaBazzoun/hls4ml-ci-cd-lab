@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ci.parse_csynth_report import locate_report, parse_and_preserve
+from ci.parse_csynth_report import load_synthesis_report, parse_and_preserve
 
 
 FIXTURE = Path(__file__).parent / "fixtures/vitis_2023_2_top_csynth.xml"
@@ -27,7 +27,7 @@ class CsynthReportTests(unittest.TestCase):
             result = parse_and_preserve(
                 model="demo",
                 output_dir=root / "output",
-                workspace=workspace,
+                report_path=report,
                 artifact_dir=artifacts,
                 job_root=root,
             )
@@ -67,7 +67,7 @@ class CsynthReportTests(unittest.TestCase):
             result = parse_and_preserve(
                 model="demo",
                 output_dir=workspace,
-                workspace=workspace,
+                report_path=report,
                 artifact_dir=artifacts,
                 job_root=workspace,
             )
@@ -86,7 +86,7 @@ class CsynthReportTests(unittest.TestCase):
             parse_and_preserve(
                 model="demo",
                 output_dir=root,
-                workspace=workspace,
+                report_path=report,
                 artifact_dir=artifacts,
                 job_root=root,
                 report_label="initial",
@@ -103,7 +103,7 @@ class CsynthReportTests(unittest.TestCase):
             parse_and_preserve(
                 model="demo",
                 output_dir=root,
-                workspace=workspace,
+                report_path=report,
                 artifact_dir=artifacts,
                 job_root=root,
                 report_label="post_fifo",
@@ -122,33 +122,53 @@ class CsynthReportTests(unittest.TestCase):
                 9000,
             )
 
-    def test_no_report_fails(self) -> None:
+    def test_missing_explicit_report_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(ValueError, "No valid"):
-                locate_report(Path(directory))
+            report = Path(directory) / f"{TOP}_csynth.xml"
+            with self.assertRaisesRegex(FileNotFoundError, "report not found"):
+                load_synthesis_report(report)
 
-    def test_report_selection_does_not_validate_top_name(self) -> None:
+    def test_invalid_explicit_report_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            report = workspace / "synthesis.xml"
-            report.write_text(
-                FIXTURE.read_text(encoding="utf-8").replace(
-                    "    <TopModelName>demo_project_axi_stream</TopModelName>\n", ""
-                ),
-                encoding="utf-8",
+            report = Path(directory) / f"{TOP}_csynth.xml"
+            report.write_text("<not-a-profile/>", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Invalid C-synthesis"):
+                load_synthesis_report(report)
+
+    def test_explicit_top_report_is_used_with_realistic_report_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report_dir = root / "workspace/project/vitis_unified_project/hls/syn/report"
+            report_dir.mkdir(parents=True)
+            top_report = report_dir / f"{TOP}_csynth.xml"
+            top_report.write_bytes(FIXTURE.read_bytes())
+
+            for name in ("compute_csynth.xml", "dense_module_csynth.xml"):
+                (report_dir / name).write_bytes(FIXTURE.read_bytes())
+            for relative in (
+                "hls/impl/ip/hls_files/hls/syn/report/csynth.xml",
+                "hls/impl/misc/hls_files/hls/syn/report/csynth.xml",
+            ):
+                copy = root / "workspace/project/vitis_unified_project" / relative
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(FIXTURE.read_bytes())
+
+            artifacts = root / "artifacts"
+            result = parse_and_preserve(
+                model="demo",
+                output_dir=root / "output",
+                report_path=top_report,
+                artifact_dir=artifacts,
+                job_root=root,
             )
-            selected, _ = locate_report(workspace)
-            self.assertEqual(selected, report)
 
-    def test_ambiguous_reports_fail(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            workspace = Path(directory)
-            for subdir in ("one", "two"):
-                target = workspace / subdir
-                target.mkdir()
-                (target / f"{TOP}_csynth.xml").write_bytes(FIXTURE.read_bytes())
-            with self.assertRaisesRegex(ValueError, "Several valid"):
-                locate_report(workspace)
+            self.assertEqual(
+                result["source_report"], top_report.relative_to(root).as_posix()
+            )
+            self.assertEqual(
+                (artifacts / "reports" / top_report.name).read_bytes(),
+                FIXTURE.read_bytes(),
+            )
 
 
 if __name__ == "__main__":

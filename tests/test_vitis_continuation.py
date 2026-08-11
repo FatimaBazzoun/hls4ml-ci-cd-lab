@@ -48,7 +48,8 @@ class VitisContinuationTests(unittest.TestCase):
                 "".join(f"{index} {index + 1}\n" for index in range(5)),
                 encoding="utf-8",
             )
-        report = hls_exec / f"{top}_csynth.xml"
+        report = hls_exec / "hls/syn/report" / f"{top}_csynth.xml"
+        report.parent.mkdir(parents=True)
         report.write_text("<profile/>\n", encoding="utf-8")
         # Packaged by cosim_<model>'s "vitis-run --package" step; link_system.sh
         # references it by a relative path (see hls4ml_build.py's
@@ -89,7 +90,8 @@ class VitisContinuationTests(unittest.TestCase):
             "output_dir": str(old_output),
             "project_name": project,
             "csynth_report": str(
-                old_output / f"vitis_workspace/{project}/vitis_unified_project/{report.name}"
+                old_output
+                / f"vitis_workspace/{project}/vitis_unified_project/hls/syn/report/{report.name}"
             ),
             "csynth_report_sha256": hls4ml_build.sha256_file(report),
             "csynth_report_mtime_ns": report.stat().st_mtime_ns,
@@ -152,6 +154,7 @@ class VitisContinuationTests(unittest.TestCase):
                     self.assertEqual(
                         preserve.call_args.kwargs["report_label"], "initial"
                     )
+                    self.assertEqual(preserve.call_args.kwargs["report_path"], report)
             finally:
                 os.chdir(previous)
 
@@ -316,7 +319,9 @@ class VitisContinuationTests(unittest.TestCase):
                 def apply_flow(self, flow):
                     calls.append(("flow", flow))
                     (output / "hls_kernel_config.cfg").write_text(
-                        "cosim.enable_fifo_sizing=false\n", encoding="utf-8"
+                        "syn.top=demo_project_axi_stream\n"
+                        "cosim.enable_fifo_sizing=false\n",
+                        encoding="utf-8",
                     )
                     (output / "fifo_depths.json").write_text(
                         json.dumps(
@@ -360,6 +365,7 @@ class VitisContinuationTests(unittest.TestCase):
                     self.assertEqual(
                         preserve.call_args.kwargs["report_label"], "post_fifo"
                     )
+                    self.assertEqual(preserve.call_args.kwargs["report_path"], report)
             finally:
                 os.chdir(previous)
 

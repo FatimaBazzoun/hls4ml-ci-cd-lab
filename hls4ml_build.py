@@ -653,10 +653,16 @@ def synthesize_after_csim() -> int:
         "C synthesis",
     )
     print("STAGE1_CSYNTH_COMPLETE")
+    current_top = generated_top(output_dir / "hls_kernel_config.cfg")
+    report_path = (
+        hls_work_dir
+        / "vitis_unified_project/hls/syn/report"
+        / f"{current_top}_csynth.xml"
+    )
     csynth_result = parse_and_preserve(
         model=model,
         output_dir=output_dir,
-        workspace=workspace,
+        report_path=report_path,
         artifact_dir=artifact_dir,
         job_root=run_dir,
         report_label="initial",
@@ -741,10 +747,16 @@ def optimize_fifos_after_synth() -> int:
     )
     print("FIFO_OPT_CSYNTH_COMPLETE")
 
+    current_top = generated_top(output_dir / "hls_kernel_config.cfg")
+    report_path = (
+        hls_work_dir
+        / "vitis_unified_project/hls/syn/report"
+        / f"{current_top}_csynth.xml"
+    )
     csynth_result = parse_and_preserve(
         model=model,
         output_dir=output_dir,
-        workspace=workspace,
+        report_path=report_path,
         artifact_dir=artifact_dir,
         job_root=run_dir,
         report_label="post_fifo",
