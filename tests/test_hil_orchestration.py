@@ -71,6 +71,12 @@ class FakeBoardTransport:
             "provenance": {"pipeline_id": "101"},
         }
 
+    @staticmethod
+    def benchmark_argv(remote: list[str]) -> list[str]:
+        if remote[:2] != ["bash", "-lc"] or len(remote) != 3:
+            raise AssertionError(f"unexpected benchmark command: {remote}")
+        return shlex.split(remote[2])
+
     def __call__(self, argv, *, check=True):
         argv = list(argv)
         self.calls.append(argv)
@@ -94,7 +100,8 @@ class FakeBoardTransport:
                     return completed(argv, 1, stderr="cleanup failed")
                 return completed(argv)
 
-            model = remote[remote.index("--model") + 1]
+            benchmark_argv = self.benchmark_argv(remote)
+            model = benchmark_argv[benchmark_argv.index("--model") + 1]
             self.started_models.append(model)
             action = self.behavior.get(model, {}).get("benchmark", "ok")
             if action == "disconnect":
@@ -128,6 +135,11 @@ class FakeBoardTransport:
                 payload = json.dumps(result)
             elif action == "failure_without_reason":
                 result["hil_status"] = "fail_inference"
+                payload = json.dumps(result)
+            elif action == "failure_with_reason":
+                result["hil_status"] = "fail_driver_import"
+                result["hil_reason"] = "No module named 'pynq'"
+                result["fail_reason"] = "No module named 'pynq'"
                 payload = json.dumps(result)
             else:
                 payload = json.dumps(result)
@@ -275,11 +287,25 @@ class HilOrchestrationTests(unittest.TestCase):
         for argv in transport.calls:
             self.assertIsInstance(argv, list)
             self.assertNotIn("TEST-PRIVATE-KEY", " ".join(argv))
-        benchmark_argv = next(
+        remote_argv = next(
             shlex.split(argv[-1])
             for argv in transport.calls
             if argv[0] == "ssh" and "--model" in argv[-1]
         )
+        benchmark_argv = transport.benchmark_argv(remote_argv)
+        self.assertEqual(remote_argv[:2], ["bash", "-lc"])
+        self.assertEqual(
+            benchmark_argv[:6],
+            [
+                "source",
+                "/etc/profile",
+                "&&",
+                "env",
+                "PYTHONPATH=/home/xilinx",
+                "python3",
+            ],
+        )
+        self.assertNotIn("sudo", benchmark_argv)
         self.assertEqual(
             benchmark_argv[benchmark_argv.index("--idle-window-s") + 1], "5.0"
         )
@@ -412,6 +438,16 @@ class HilOrchestrationTests(unittest.TestCase):
         self.assertEqual(result["hil_status"], "fail_inference")
         self.assertIn("hil_reason", result["fail_reason"])
 
+    def test_remote_failure_reason_is_printed_to_ci_log(self) -> None:
+        transport = FakeBoardTransport(
+            {"model-a": {"retrieve": "failure_with_reason"}}
+        )
+        returncode, _, stdout, _, _ = self.run_main(["model-a"], transport)
+        self.assertEqual(returncode, 1)
+        self.assertIn('"hil_status": "fail_driver_import"', stdout)
+        self.assertIn('"hil_reason": "No module named \'pynq\'"', stdout)
+        self.assertIn('"fail_reason": "No module named \'pynq\'"', stdout)
+
     def test_invalid_benchmark_config_makes_no_remote_calls(self) -> None:
         invalid_values = {
             "HIL_WARMUP_ITERATIONS": "-1",
@@ -448,13 +484,34 @@ class HilOrchestrationTests(unittest.TestCase):
             for argv in transport.calls
             if argv[0] == "ssh" and shlex.split(argv[-1])[:2] == ["mkdir", "-p"]
         )
-        benchmark_argv = next(
+        remote_argv = next(
             shlex.split(argv[-1])
             for argv in transport.calls
             if argv[0] == "ssh" and "--model" in argv[-1]
         )
+        benchmark_argv = transport.benchmark_argv(remote_argv)
         self.assertTrue(mkdir_argv[2].startswith("hls4ml_hil/"))
-        self.assertEqual(benchmark_argv[0], "python3")
+        self.assertEqual(benchmark_argv[5], "python3")
+
+    def test_remote_python_override_is_safely_quoted_inside_login_shell(self) -> None:
+        transport = FakeBoardTransport()
+        interpreter = "/opt/pynq env/bin/python3; echo unsafe"
+        self.run_main(
+            ["model-a"],
+            transport,
+            environment_overrides={"ZCU102_REMOTE_PYTHON": interpreter},
+        )
+        ssh_argv = next(
+            argv
+            for argv in transport.calls
+            if argv[0] == "ssh" and "--model" in argv[-1]
+        )
+        remote_argv = shlex.split(ssh_argv[-1])
+        benchmark_argv = transport.benchmark_argv(remote_argv)
+        self.assertEqual(remote_argv[:2], ["bash", "-lc"])
+        self.assertEqual(benchmark_argv[5], interpreter)
+        self.assertEqual(benchmark_argv.count(interpreter), 1)
+        self.assertNotIn("sudo", benchmark_argv)
 
 
 if __name__ == "__main__":

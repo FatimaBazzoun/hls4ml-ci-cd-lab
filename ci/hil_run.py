@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shlex
 import sys
 import time
 from dataclasses import dataclass
@@ -320,7 +321,7 @@ def run_remote_benchmark(
             )
 
     remote_output = hil_ssh.remote_path_join(remote_dir, f"hil_results_{model}.json")
-    remote_argv = [
+    benchmark_argv = [
         remote_python,
         hil_ssh.remote_path_join(remote_dir, "hil_bench.py"),
         "--model", model,
@@ -342,9 +343,14 @@ def run_remote_benchmark(
         "--power-interval-s", str(benchmark_config.power_interval_s),
     ]
     if benchmark_config.power_coverage:
-        remote_argv += ["--power-coverage", benchmark_config.power_coverage]
+        benchmark_argv += ["--power-coverage", benchmark_config.power_coverage]
     if model_info.exists():
-        remote_argv += ["--model-info", hil_ssh.remote_path_join(remote_dir, "model_info.json")]
+        benchmark_argv += ["--model-info", hil_ssh.remote_path_join(remote_dir, "model_info.json")]
+
+    profiled_command = "source /etc/profile && " + shlex.join(
+        ["env", "PYTHONPATH=/home/xilinx", *benchmark_argv]
+    )
+    remote_argv = ["bash", "-lc", profiled_command]
 
     run_result = hil_ssh.run(cfg.ssh_argv(remote_argv), check=False)
     print(run_result.stdout)
@@ -381,6 +387,17 @@ def run_remote_benchmark(
             raise ValueError(
                 "Board-side benchmark exited nonzero "
                 f"({run_result.returncode}) but returned hil_status='pass'."
+            )
+        if result["hil_status"] != "pass":
+            print(
+                json.dumps(
+                    {
+                        "model": result.get("model"),
+                        "hil_status": result.get("hil_status"),
+                        "hil_reason": result.get("hil_reason"),
+                        "fail_reason": result.get("fail_reason"),
+                    }
+                )
             )
     finally:
         local_result_path.unlink(missing_ok=True)
