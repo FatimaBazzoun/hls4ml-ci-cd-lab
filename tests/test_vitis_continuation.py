@@ -11,7 +11,7 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
-from ci import vitis_tools
+from ci import build_metadata, vitis_tools
 
 
 class VitisContinuationTests(unittest.TestCase):
@@ -94,7 +94,7 @@ class VitisContinuationTests(unittest.TestCase):
                 old_output
                 / f"vitis_workspace/{project}/vitis_unified_project/hls/syn/report/{report.name}"
             ),
-            "csynth_report_sha256": hls4ml_build.sha256_file(report),
+            "csynth_report_sha256": build_metadata.sha256_file(report),
             "csynth_report_mtime_ns": report.stat().st_mtime_ns,
         }
         metadata_path = root / "stage1_artifacts/build_metadata.json"
@@ -125,7 +125,7 @@ class VitisContinuationTests(unittest.TestCase):
             "project_name": "demo_project",
             "operations": ["csim"],
             "csim_comparison": "/old/gitlab/job/stage1_artifacts/csim_comparison.json",
-            "csim_comparison_sha256": hls4ml_build.sha256_file(comparison),
+            "csim_comparison_sha256": build_metadata.sha256_file(comparison),
             "csim_passed": True,
         }
         (root / "stage1_artifacts/csim_metadata.json").write_text(
