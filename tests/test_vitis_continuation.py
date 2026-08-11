@@ -11,7 +11,7 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
-from ci import build_metadata, hil_export, vitis_tools
+from ci import build_metadata, csynth_stage, hil_export, vitis_tools
 
 
 class VitisContinuationTests(unittest.TestCase):
@@ -141,16 +141,16 @@ class VitisContinuationTests(unittest.TestCase):
             previous = Path.cwd()
             os.chdir(root)
             try:
-                with mock.patch.object(hls4ml_build, "require_tool"), mock.patch.object(
-                    hls4ml_build, "run_command", side_effect=lambda *args: calls.append(args)
+                with mock.patch.object(csynth_stage, "require_tool"), mock.patch.object(
+                    csynth_stage, "run_command", side_effect=lambda *args: calls.append(args)
                 ), mock.patch.object(
-                    hls4ml_build,
+                    csynth_stage,
                     "parse_and_preserve",
                     return_value={"source_report": str(report)},
                 ) as preserve, mock.patch.object(
                     hls4ml_build, "load_qmodel"
                 ) as load_model:
-                    self.assertEqual(hls4ml_build.synthesize_after_csim(), 0)
+                    self.assertEqual(csynth_stage.synthesize_after_csim(), 0)
                     load_model.assert_not_called()
                     self.assertEqual(
                         preserve.call_args.kwargs["report_label"], "initial"
@@ -186,12 +186,12 @@ class VitisContinuationTests(unittest.TestCase):
             os.chdir(root)
             try:
                 with mock.patch.object(
-                    hls4ml_build, "require_tool"
+                    csynth_stage, "require_tool"
                 ) as require_tool, mock.patch.object(
-                    hls4ml_build, "run_command"
+                    csynth_stage, "run_command"
                 ) as run_command:
                     with self.assertRaisesRegex(RuntimeError, "did not pass"):
-                        hls4ml_build.synthesize_after_csim()
+                        csynth_stage.synthesize_after_csim()
                     require_tool.assert_not_called()
                     run_command.assert_not_called()
             finally:

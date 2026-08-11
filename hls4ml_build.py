@@ -1,7 +1,6 @@
 """Build one Keras/QKeras model with hls4ml's Vitis Unified backend."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import shutil
@@ -15,8 +14,6 @@ from qkeras.utils import load_qmodel
 
 from ci.build_metadata import (
     load_build_metadata,
-    load_csim_metadata,
-    sha256_file,
     verify_report_fingerprint,
     write_build_metadata,
     write_csim_metadata,
@@ -35,7 +32,6 @@ from ci.testbench_data import (
     FIFO_PROFILE_SAMPLES,
     load_testbench_data,
     prepare_stage1_datasets,
-    replace_with_downstream_testbench,
     use_validation_testbench_data,
     validate_testbench_data,
 )
@@ -141,11 +137,6 @@ def parse_args() -> argparse.Namespace:
     # Restore-only stages. Each stage consumes the verified artifact
     # produced by the previous stage.
     parser.add_argument(
-        "--csynth-from-csim",
-        action="store_true",
-        help="Run C synthesis from a restored, successfully compared C-simulation project",
-    )
-    parser.add_argument(
         "--fifo-opt-after-synth",
         action="store_true",
         help="Optimize FIFO depths on the serialized ModelGraph and rerun C synthesis",
@@ -189,94 +180,6 @@ def stage1_tolerances(args: argparse.Namespace) -> tuple[float, float]:
             "CSIM_ATOL and CSIM_RTOL for the pipeline run."
         ) from exc
     return atol, rtol
-
-
-def synthesize_after_csim() -> int:
-    """Restore a compared CSIM project and run only explicit C synthesis."""
-    run_dir = Path.cwd().resolve()
-    artifact_dir = run_dir / "stage1_artifacts"
-    metadata = load_csim_metadata(artifact_dir / "csim_metadata.json")
-    model = str(metadata["model"])
-    project_name = str(metadata["project_name"])
-    old_output_dir = Path(str(metadata["output_dir"]))
-    output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
-    workspace = output_dir / "vitis_workspace"
-    comparison = artifact_dir / "csim_comparison.json"
-
-    if sha256_file(comparison) != str(metadata["csim_comparison_sha256"]):
-        raise RuntimeError("Restored CSIM comparison does not match its metadata.")
-    comparison_result = json.loads(comparison.read_text(encoding="utf-8"))
-    if comparison_result.get("passed") is not True:
-        raise RuntimeError("Restored CSIM comparison did not pass.")
-
-    generated_files = [
-        output_dir / "hls_kernel_config.cfg",
-        output_dir / "hls_kernel_config_csim.cfg",
-        output_dir / "hls_kernel_config_cosim.cfg",
-        output_dir / f"vitis_workspace/{project_name}/vitis-comp.json",
-    ]
-    for path in generated_files:
-        relocate_text_file(path, old_output_dir, output_dir)
-
-    hls_work_dir, _, _ = validate_continuation_project(output_dir, project_name)
-    validation_inputs = np.load(run_dir / "validation_inputs.npy")
-    validate_testbench_data(
-        output_dir, validation_inputs.shape[0], workload="Stage 1 csim"
-    )
-    require_tool("v++")
-    print("STAGE1_CSYNTH_START")
-    run_command(
-        [
-            "v++",
-            "-c",
-            "--mode",
-            "hls",
-            "--config",
-            str(output_dir / "hls_kernel_config.cfg"),
-            "--work_dir",
-            "vitis_unified_project",
-        ],
-        hls_work_dir,
-        "C synthesis",
-    )
-    print("STAGE1_CSYNTH_COMPLETE")
-    current_top = generated_top(output_dir / "hls_kernel_config.cfg")
-    report_path = (
-        hls_work_dir
-        / "vitis_unified_project/hls/syn/report"
-        / f"{current_top}_csynth.xml"
-    )
-    csynth_result = parse_and_preserve(
-        model=model,
-        output_dir=output_dir,
-        report_path=report_path,
-        artifact_dir=artifact_dir,
-        job_root=run_dir,
-        report_label="initial",
-    )
-    print("C-synthesis report parsed\n")
-
-    csynth_report = Path(str(csynth_result["source_report"])).resolve()
-    report_stat = csynth_report.stat()
-    print(
-        f"STAGE1_CSYNTH_REPORT path={csynth_report} "
-        f"sha256={sha256_file(csynth_report)} "
-        f"mtime_ns={report_stat.st_mtime_ns}"
-    )
-    write_build_metadata(
-        artifact_dir / "build_metadata.json",
-        model=model,
-        output_dir=output_dir,
-        workspace=workspace,
-        project_name=project_name,
-        csynth_report=csynth_report,
-    )
-    replace_with_downstream_testbench(
-        output_dir,
-        validation_inputs,
-        np.load(run_dir / "keras_reference_predictions.npy"),
-    )
-    return 0
 
 
 def optimize_fifos_after_synth() -> int:
@@ -578,8 +481,7 @@ def main() -> int:
     args = parse_args()
 
     if (
-        args.csynth_from_csim
-        or args.fifo_opt_after_synth
+        args.fifo_opt_after_synth
         or args.package_cosim_after_synth
         or args.implement_after_cosim
     ):
@@ -598,7 +500,6 @@ def main() -> int:
 
         if sum(
             (
-                args.csynth_from_csim,
                 args.fifo_opt_after_synth,
                 args.package_cosim_after_synth,
                 args.implement_after_cosim,
@@ -607,9 +508,6 @@ def main() -> int:
             raise SystemExit("Select only one restore-only mode.")
 
         try:
-            if args.csynth_from_csim:
-                return synthesize_after_csim()
-
             if args.fifo_opt_after_synth:
                 return optimize_fifos_after_synth()
 

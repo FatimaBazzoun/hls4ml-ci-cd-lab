@@ -15,7 +15,7 @@ CSIM_CMD = (
     'python3 -u ../../hls4ml_build.py --csim '
     '--csim-atol "$CSIM_ATOL" --csim-rtol "$CSIM_RTOL"'
 )
-CSYNTH_CMD = "python3 -u ../../hls4ml_build.py --csynth-from-csim"
+CSYNTH_CMD = "python3 -u ../../ci/csynth_stage.py"
 FIFO_OPT_CMD = "python3 -u ../../hls4ml_build.py --fifo-opt-after-synth"
 PACKAGE_COSIM_CMD = "python3 -u ../../hls4ml_build.py --package-cosim-after-synth"
 IMPLEMENTATION_CMD = "python3 -u ../../hls4ml_build.py --implement-after-cosim"

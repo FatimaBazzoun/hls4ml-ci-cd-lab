@@ -13,6 +13,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = REPO_ROOT / "ci/generate_child_pipeline.py"
 BUILD_SCRIPT = REPO_ROOT / "hls4ml_build.py"
+CSYNTH_SCRIPT = REPO_ROOT / "ci/csynth_stage.py"
 ROOT_PIPELINE = REPO_ROOT / ".gitlab-ci.yml"
 
 
@@ -191,7 +192,7 @@ class PipelineGenerationTests(unittest.TestCase):
         build_index = next(
             index
             for index, command in enumerate(script)
-            if "hls4ml_build.py --csynth-from-csim" in command
+            if "ci/csynth_stage.py" in command
         )
         cleanup = script[build_index + 1 :]
         self.assertEqual(cleanup[0], "project_dir=hls4ml_project_example_unified")
@@ -232,7 +233,7 @@ class PipelineGenerationTests(unittest.TestCase):
         build_index = next(
             index
             for index, command in enumerate(script)
-            if "hls4ml_build.py --csynth-from-csim" in command
+            if "ci/csynth_stage.py" in command
         )
         cleanup_index = next(
             index
@@ -242,6 +243,7 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertGreater(cleanup_index, build_index)
 
         build_source = BUILD_SCRIPT.read_text(encoding="utf-8")
+        csynth_source = CSYNTH_SCRIPT.read_text(encoding="utf-8")
         csim_markers = (
             "STAGE1_CSIM_COMPLETE",
             "STAGE1_COMPARISON_COMPLETE",
@@ -252,8 +254,11 @@ class PipelineGenerationTests(unittest.TestCase):
             "parse_and_preserve(",
             "write_build_metadata(",
         )
-        for markers in (csim_markers, csynth_markers):
-            positions = [build_source.rindex(marker) for marker in markers]
+        for source, markers in (
+            (build_source, csim_markers),
+            (csynth_source, csynth_markers),
+        ):
+            positions = [source.rindex(marker) for marker in markers]
             self.assertEqual(positions, sorted(positions))
 
     def test_numerical_and_build_invariants_are_unchanged(self) -> None:
@@ -270,7 +275,13 @@ class PipelineGenerationTests(unittest.TestCase):
             '--model example.h5 --inputs ../../models/X_test_example.npy',
             csim_script,
         )
-        self.assertIn("--csynth-from-csim", csynth_script)
+        self.assertIn("python3 -u ../../ci/csynth_stage.py", csynth_script)
+        self.assertNotIn("hls4ml_build.py", csynth_script)
+        self.assertIn("hls4ml_build.py --csim", csim_script)
+        self.assertIn(
+            "hls4ml_build.py --fifo-opt-after-synth",
+            "\n".join(pipeline["fifo_opt_example"]["script"]),
+        )
         self.assertIn(
             "python3 -u ../../hls4ml_build.py --package-cosim-after-synth",
             cosim_script,
@@ -288,12 +299,15 @@ class PipelineGenerationTests(unittest.TestCase):
             '"fixed<20,8>"',
             'os.getenv("SOFTMAX_TABLE_SIZE", "16384")',
             '"vitis-run",\n                "--mode",\n                "hls",\n                "--csim"',
-            '"v++",\n            "-c",\n            "--mode",\n            "hls"',
             '"vitis-run",\n            "--mode",\n            "hls",\n            "--package"',
             '"vitis-run",\n            "--mode",\n            "hls",\n            "--cosim"',
             'run_command(["./link_system.sh"]',
         ):
             self.assertIn(invariant, build_source)
+        self.assertIn(
+            '"v++",\n            "-c",\n            "--mode",\n            "hls"',
+            CSYNTH_SCRIPT.read_text(encoding="utf-8"),
+        )
 
     def test_model_derived_shell_values_are_literal(self) -> None:
         malicious_models = (
@@ -470,7 +484,7 @@ class PipelineGenerationTests(unittest.TestCase):
         _, pipeline = self.generate(["models/example.h5"])
         job = pipeline["csynth_example"]
         command_text = "\n".join(job["script"])
-        self.assertIn("--csynth-from-csim", command_text)
+        self.assertIn("python3 -u ../../ci/csynth_stage.py", command_text)
         self.assertNotIn("--model", command_text)
         self.assertNotIn("--inputs", command_text)
         self.assertNotIn("--csim ", command_text)

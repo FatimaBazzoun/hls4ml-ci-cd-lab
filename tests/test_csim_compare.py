@@ -531,11 +531,9 @@ class CsimComparisonTests(unittest.TestCase):
             )
 
     def test_downstream_replacement_is_only_after_restored_csynth(self) -> None:
-        source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
-        csynth_source = source[
-            source.index("def synthesize_after_csim()") :
-            source.index("def optimize_fifos_after_synth()")
-        ]
+        csynth_source = (
+            Path(__file__).resolve().parents[1] / "ci/csynth_stage.py"
+        ).read_text(encoding="utf-8")
         replacement = csynth_source.index("replace_with_downstream_testbench(")
         for marker in (
             'print("STAGE1_CSYNTH_COMPLETE")',
@@ -543,6 +541,7 @@ class CsimComparisonTests(unittest.TestCase):
             "write_build_metadata(",
         ):
             self.assertLess(csynth_source.index(marker), replacement)
+        source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
         csim_source = source[source.index("def main()") :]
         self.assertNotIn("replace_with_downstream_testbench(", csim_source)
 

@@ -76,16 +76,6 @@ class RestoreModeDispatchTests(unittest.TestCase):
         mock_other.assert_not_called()
         self.assertEqual(rc, 0)
 
-    def test_csynth_from_csim_dispatches_to_its_own_function(self) -> None:
-        with patch.object(
-            hls4ml_build, "synthesize_after_csim", return_value=0
-        ) as mock_fn, patch.object(
-            sys, "argv", ["hls4ml_build.py", "--csynth-from-csim"]
-        ):
-            rc = hls4ml_build.main()
-        mock_fn.assert_called_once_with()
-        self.assertEqual(rc, 0)
-
     def test_fifo_opt_after_synth_dispatches_to_its_own_function(self) -> None:
         with patch.object(
             hls4ml_build, "optimize_fifos_after_synth", return_value=0
@@ -129,6 +119,7 @@ class RestoreModeDispatchTests(unittest.TestCase):
             "--bitfile",
             "--export",
             "--continue-after-synth",
+            "--csynth-from-csim",
         ):
             with self.subTest(flag=flag), patch.object(
                 sys, "argv", ["hls4ml_build.py", flag]
