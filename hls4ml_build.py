@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 
@@ -23,6 +22,7 @@ from ci.build_metadata import (
     write_csim_metadata,
 )
 from ci.csim_compare import compare_files, parse_tolerance
+from ci.hil_export import finalize_hil_export
 from ci.model_graph import MODEL_GRAPH_FILE, save_model_graph
 from ci.parse_csynth_report import parse_and_preserve
 from ci.project_naming import derive_project_name
@@ -491,83 +491,6 @@ def package_and_cosim_after_synth() -> int:
         csynth_report=report,
     )
     return 0
-
-
-def pinned_hls4ml_commit() -> str:
-    """Read the hls4ml fork commit pinned in envs/environment-base.yml.
-
-    Requires a full 40-hex-character commit SHA, not a branch or tag: a
-    manifest that recorded a moving ref instead would be close to
-    worthless for reproducibility, and wouldn't have caught the incident
-    that motivated pinning a SHA here in the first place - main once
-    pointed at 0c883daf, which had no vitis_unified backend at all (see
-    651ff87). Fail loudly rather than silently record a ref that can move.
-    """
-    env_file = Path(__file__).resolve().parent / "envs/environment-base.yml"
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip().strip("-").strip().strip('"')
-        if stripped.startswith("git+") and "hls4ml.git@" in stripped:
-            ref = stripped.rsplit("@", 1)[1]
-            if not re.fullmatch(r"[0-9a-f]{40}", ref):
-                raise ValueError(
-                    f"Pinned hls4ml ref {ref!r} in {env_file} is not a full "
-                    "40-hex-character commit SHA; pin an exact commit, not a "
-                    "branch or tag, so hil_manifest.json stays reproducible."
-                )
-            return ref
-    raise ValueError(f"No pinned hls4ml git+ pip requirement found in {env_file}")
-
-
-def write_hil_manifest(
-    export_dir: Path, output_dir: Path, model: str, top: str
-) -> Path:
-    """Write export/hil_manifest.json, the HIL job's assertable contract.
-
-    dtype is hardcoded to float32: this pipeline always converts with
-    input_type="float"/output_type="float" (see synthesize_after_csim()),
-    so firmware/<project>_axi_stream.h's dma_data_packet is always
-    hls::axis<float, 0, 0, 0> - never the ap_fixed<A,B> the driver's
-    docstring shows as an example for other designs.
-    """
-    x_shape = load_testbench_data(output_dir / "tb_data/tb_input_features.dat").shape
-    y_shape = load_testbench_data(output_dir / "tb_data/tb_output_predictions.dat").shape
-    manifest = {
-        "model_name": model,
-        "x_shape": list(x_shape),
-        "y_shape": list(y_shape),
-        "dtype": "float32",
-        "ip_instance_name": f"{top}_1",
-        "bindto": f"xilinx.com:hls:{top}:1.0",
-        "batch_size_register_offset": "0x10",
-        "hls4ml_commit": pinned_hls4ml_commit(),
-    }
-    manifest_path = export_dir / "hil_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return manifest_path
-
-
-def finalize_hil_export(output_dir: Path, model: str, top: str) -> None:
-    """Make export/ self-contained: bitstream, driver, vectors, manifest.
-
-    system.bit/system.hwh (link_system.sh) and axi_stream_driver.py
-    (project-write time) are already in export/ by the time this runs;
-    this adds the test vectors and RTL golden output HIL needs to call the
-    driver without reaching back into tb_data/, plus the manifest that
-    turns the driver's naming/shape/interrupt constraints into something
-    the HIL job can assert against instead of rediscovering by trial.
-    """
-    export_dir = output_dir / "export"
-    tb_data = output_dir / "tb_data"
-    for filename in (
-        "tb_input_features.dat",
-        "tb_output_predictions.dat",
-        "rtl_cosim_results.log",
-    ):
-        source = tb_data / filename
-        if not source.exists():
-            raise FileNotFoundError(f"Required HIL test vector not found: {source}")
-        shutil.copy2(source, export_dir / filename)
-    write_hil_manifest(export_dir, output_dir, model, top)
 
 
 def implement_after_cosim() -> int:

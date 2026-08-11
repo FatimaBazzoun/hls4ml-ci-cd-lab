@@ -11,7 +11,7 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
-from ci import build_metadata, vitis_tools
+from ci import build_metadata, hil_export, vitis_tools
 
 
 class VitisContinuationTests(unittest.TestCase):
@@ -263,7 +263,7 @@ class VitisContinuationTests(unittest.TestCase):
                     "ip_instance_name": "demo_project_axi_stream_1",
                     "bindto": "xilinx.com:hls:demo_project_axi_stream:1.0",
                     "batch_size_register_offset": "0x10",
-                    "hls4ml_commit": hls4ml_build.pinned_hls4ml_commit(),
+                    "hls4ml_commit": hil_export.pinned_hls4ml_commit(),
                 },
             )
 
