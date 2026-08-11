@@ -621,6 +621,7 @@ class PipelineGenerationTests(unittest.TestCase):
             pipeline["compare_models"]["needs"],
             [{"job": "implementation_example", "optional": True}],
         )
+        self.assertEqual(pipeline["compare_models"]["when"], "always")
         self.assertEqual(
             pipeline["hil_run"]["script"], ["python3 ci/hil_run.py"]
         )
@@ -632,6 +633,36 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertIn(
             "python3 ci/render_dashboard.py",
             pipeline["render_results"]["script"][0],
+        )
+
+    def test_compare_runs_after_every_implementation_path_finishes(self) -> None:
+        models = [
+            "models/model_a.h5",
+            "models/model_b.h5",
+            "models/model_c.h5",
+        ]
+        _, pipeline = self.generate(models)
+        job = pipeline["compare_models"]
+
+        self.assertEqual(job["stage"], "compare")
+        self.assertEqual(job["when"], "always")
+        self.assertEqual(
+            job["needs"],
+            [
+                {"job": "implementation_model_a", "optional": True},
+                {"job": "implementation_model_b", "optional": True},
+                {"job": "implementation_model_c", "optional": True},
+            ],
+        )
+        self.assertTrue(all(need.get("artifacts", True) for need in job["needs"]))
+        self.assertFalse(
+            any(
+                need["job"].startswith(("csim_", "csynth_", "fifo_opt_", "cosim_"))
+                for need in job["needs"]
+            )
+        )
+        self.assertIn(
+            "ci_artifacts/model_comparison.json", job["artifacts"]["paths"]
         )
 
     def test_hil_job_serializes_access_to_named_board(self) -> None:

@@ -438,6 +438,7 @@ def main() -> None:
             "  image: $VITIS_IMAGE",
             "  tags:",
             "    - ${HLS4ML_RUNNER_TAG}",
+            "  when: always",
             "  needs:",
         ]
     )
