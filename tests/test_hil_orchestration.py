@@ -200,6 +200,8 @@ class HilOrchestrationTests(unittest.TestCase):
             "model_name": model,
             "x_shape": [2, 2],
             "y_shape": [2, 2],
+            "pixels_per_image": 2,
+            "pixel_semantics": "input_elements_per_inference",
             "dtype": "float32",
             "ip_instance_name": "demo_project_axi_stream_1",
             "bindto": "xilinx.com:hls:demo_project_axi_stream:1.0",
@@ -278,7 +280,10 @@ class HilOrchestrationTests(unittest.TestCase):
         )
         self.assertEqual(returncode, 0)
         self.assertEqual(self.merged_results(artifacts)[0]["hil_status"], "pass")
-        self.assertTrue((artifacts / "hil/hil_results_model-a.json").exists())
+        per_model_result = json.loads(
+            (artifacts / "hil/hil_results_model-a.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(per_model_result, self.merged_results(artifacts)[0])
         self.assertEqual(transport.started_models, ["model-a"])
         self.assertEqual(transport.cleanup_models, ["model-a"])
         self.assertTrue(credential_paths)

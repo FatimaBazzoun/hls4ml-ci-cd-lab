@@ -478,10 +478,8 @@ def main() -> None:
             "    when: always",
             "    expire_in: 2 days",
             "    paths:",
-            # Retain only the merged Stage 4 -> Stage 5 contract. Per-model
-            # files remain useful during the job for crash-safe persistence,
-            # but duplicating them in GitLab artifacts adds no downstream value.
             "      - ci_artifacts/hil/hil_results.json",
+            "      - ci_artifacts/hil/hil_results_*.json",
             "",
             "render_results:",
             "  stage: results",

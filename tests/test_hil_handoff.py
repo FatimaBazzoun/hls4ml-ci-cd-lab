@@ -24,6 +24,8 @@ class HilHandoffTests(unittest.TestCase):
             "model_name": model,
             "x_shape": [2, 2],
             "y_shape": [2, 2],
+            "pixels_per_image": 2,
+            "pixel_semantics": "input_elements_per_inference",
             "dtype": "float32",
             "ip_instance_name": "demo_project_axi_stream_1",
             "bindto": "xilinx.com:hls:demo_project_axi_stream:1.0",
@@ -161,6 +163,26 @@ class HilHandoffTests(unittest.TestCase):
                 manifest_path = root / "hil_manifest.json"
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 manifest[field] = value
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                result = validate_handoff(root, "demo")
+                self.assertFalse(result.ok)
+                self.assertIn("invalid_manifest", result.reason or "")
+
+    def test_missing_or_invalid_pixel_metadata_is_rejected(self) -> None:
+        for field, value in (
+            ("pixels_per_image", None),
+            ("pixels_per_image", 0),
+            ("pixels_per_image", True),
+            ("pixel_semantics", "spatial_only"),
+        ):
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as directory:
+                root = self.make_handoff(Path(directory))
+                manifest_path = root / "hil_manifest.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if value is None:
+                    manifest.pop(field)
+                else:
+                    manifest[field] = value
                 manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
                 result = validate_handoff(root, "demo")
                 self.assertFalse(result.ok)

@@ -31,6 +31,8 @@ REQUIRED_MANIFEST_FIELDS = (
     "model_name",
     "x_shape",
     "y_shape",
+    "pixels_per_image",
+    "pixel_semantics",
     "dtype",
     "ip_instance_name",
     "bindto",
@@ -112,6 +114,7 @@ def load_manifest(manifest_path: Path) -> dict:
     for field_name in (
         "model_name",
         "dtype",
+        "pixel_semantics",
         "ip_instance_name",
         "bindto",
         "batch_size_register_offset",
@@ -122,6 +125,20 @@ def load_manifest(manifest_path: Path) -> dict:
             raise HandoffValidationError(
                 f"hil_manifest.json field {field_name!r} must be a non-empty string."
             )
+    if manifest["pixel_semantics"] != "input_elements_per_inference":
+        raise HandoffValidationError(
+            "hil_manifest.json field 'pixel_semantics' must be "
+            "'input_elements_per_inference'."
+        )
+    pixels_per_image = manifest["pixels_per_image"]
+    if (
+        isinstance(pixels_per_image, bool)
+        or not isinstance(pixels_per_image, int)
+        or pixels_per_image <= 0
+    ):
+        raise HandoffValidationError(
+            "hil_manifest.json field 'pixels_per_image' must be a positive integer."
+        )
     for field_name in ("x_shape", "y_shape"):
         shape = manifest[field_name]
         if (

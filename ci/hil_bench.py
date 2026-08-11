@@ -287,6 +287,18 @@ def pixel_geometry_from_model_input_shape(model_input_shape: list | None) -> int
     return height * width
 
 
+def pixels_per_image_from_manifest(manifest: dict) -> int:
+    """Return the explicit input-elements-per-inference pixel count."""
+    if manifest.get("pixel_semantics") != "input_elements_per_inference":
+        raise ValueError(
+            "pixel_semantics must be 'input_elements_per_inference'"
+        )
+    value = manifest.get("pixels_per_image")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("pixels_per_image must be a positive integer")
+    return value
+
+
 def compute_pixel_metrics(
     samples_per_second: float | None,
     input_elements_per_sample: int,
@@ -304,7 +316,10 @@ def compute_pixel_metrics(
         "inferences_per_second": inferences_per_second,
         "pixels_per_image": pixels_per_image,
         "pixels_per_second": pixels_per_second,
-        "pixels_channels_excluded": pixels_per_image is not None,
+        "pixels_channels_excluded": (
+            pixels_per_image is not None
+            and pixels_per_image != input_elements_per_sample
+        ),
         "input_elements_per_sample": input_elements_per_sample,
         "input_elements_per_second": input_elements_per_second,
     }
@@ -595,11 +610,7 @@ def main() -> int:
             raise InferenceError(f"Sustained throughput benchmark failed: {exc}") from exc
         result["power"] = power_summary
 
-        model_input_shape = None
-        if args.model_info and Path(args.model_info).exists():
-            model_info = json.loads(Path(args.model_info).read_text(encoding="utf-8"))
-            model_input_shape = model_info.get("model_input_shape")
-        pixels_per_image = pixel_geometry_from_model_input_shape(model_input_shape)
+        pixels_per_image = pixels_per_image_from_manifest(manifest)
         pixel_metrics = compute_pixel_metrics(
             result["throughput"]["samples_per_second"],
             int(np.prod(x_all.shape[1:])),

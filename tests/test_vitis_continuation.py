@@ -259,6 +259,8 @@ class VitisContinuationTests(unittest.TestCase):
                     "model_name": "demo",
                     "x_shape": [5, 2],
                     "y_shape": [5, 2],
+                    "pixels_per_image": 2,
+                    "pixel_semantics": "input_elements_per_inference",
                     "dtype": "float32",
                     "ip_instance_name": "demo_project_axi_stream_1",
                     "bindto": "xilinx.com:hls:demo_project_axi_stream:1.0",

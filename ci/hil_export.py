@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import shutil
 
+import numpy as np
+
 from ci.testbench_data import load_testbench_data
 
 
@@ -50,6 +52,8 @@ def write_hil_manifest(
         "model_name": model,
         "x_shape": list(x_shape),
         "y_shape": list(y_shape),
+        "pixels_per_image": int(np.prod(x_shape[1:])),
+        "pixel_semantics": "input_elements_per_inference",
         "dtype": "float32",
         "ip_instance_name": f"{top}_1",
         "bindto": f"xilinx.com:hls:{top}:1.0",

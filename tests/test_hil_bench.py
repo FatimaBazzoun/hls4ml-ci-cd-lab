@@ -131,6 +131,47 @@ class HilBenchTests(unittest.TestCase):
         self.assertEqual(metrics["pixels_per_second"], 78400.0)
         self.assertEqual(metrics["input_elements_per_second"], 235200.0)
 
+    def test_dense_pixel_count_comes_from_explicit_manifest_semantics(self) -> None:
+        manifest = {
+            "pixels_per_image": 13,
+            "pixel_semantics": "input_elements_per_inference",
+        }
+        pixels_per_image = hil_bench.pixels_per_image_from_manifest(manifest)
+        metrics = hil_bench.compute_pixel_metrics(100.0, 13, pixels_per_image)
+        efficiency = hil_bench.compute_energy_efficiency(
+            metrics["pixels_per_second"],
+            {"status": "measured", "coverage": "total", "active_mean_w": 4.0},
+        )
+        self.assertEqual(pixels_per_image, 13)
+        self.assertEqual(metrics["pixels_per_second"], 1300.0)
+        self.assertEqual(efficiency["pixels_per_second_per_watt"], 325.0)
+
+    def test_missing_or_invalid_explicit_pixel_metadata_is_rejected(self) -> None:
+        for manifest in (
+            {},
+            {"pixel_semantics": "input_elements_per_inference"},
+            {
+                "pixel_semantics": "input_elements_per_inference",
+                "pixels_per_image": 0,
+            },
+            {"pixel_semantics": "spatial_only", "pixels_per_image": 13},
+        ):
+            with self.subTest(manifest=manifest), self.assertRaises(ValueError):
+                hil_bench.pixels_per_image_from_manifest(manifest)
+
+    def test_zero_or_invalid_power_does_not_produce_efficiency(self) -> None:
+        for active_power in (0.0, -1.0, None):
+            with self.subTest(active_power=active_power):
+                efficiency = hil_bench.compute_energy_efficiency(
+                    1300.0,
+                    {
+                        "status": "measured",
+                        "coverage": "total",
+                        "active_mean_w": active_power,
+                    },
+                )
+                self.assertIsNone(efficiency["pixels_per_second_per_watt"])
+
     def test_energy_efficiency_requires_total_coverage_for_primary_value(self) -> None:
         subset = hil_bench.compute_energy_efficiency(
             1000.0,

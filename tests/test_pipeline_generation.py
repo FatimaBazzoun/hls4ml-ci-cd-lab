@@ -649,7 +649,10 @@ class PipelineGenerationTests(unittest.TestCase):
         hil_job = pipeline["hil_run"]
         self.assertEqual(
             hil_job["artifacts"]["paths"],
-            ["ci_artifacts/hil/hil_results.json"],
+            [
+                "ci_artifacts/hil/hil_results.json",
+                "ci_artifacts/hil/hil_results_*.json",
+            ],
         )
         self.assertEqual(hil_job["artifacts"]["when"], "always")
         self.assertEqual(hil_job["artifacts"]["expire_in"], "2 days")
