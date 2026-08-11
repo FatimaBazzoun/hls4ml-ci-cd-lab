@@ -22,8 +22,7 @@ import numpy as np
 from tensorflow import keras
 
 import hls4ml
-import hls4ml_build
-from ci import testbench_data
+from ci import model_graph, testbench_data
 
 
 class FmlWorkaroundTests(unittest.TestCase):
@@ -64,7 +63,7 @@ class FmlWorkaroundTests(unittest.TestCase):
             testbench_data.use_validation_testbench_data(hls_model, input_path, output_path)
 
             fml_path = work_dir / "model_graph.fml"
-            hls4ml_build.save_model_graph(hls_model, fml_path)
+            model_graph.save_model_graph(hls_model, fml_path)
 
             with tarfile.open(fml_path, mode="r:gz") as archive:
                 names = {member.name for member in archive.getmembers()}
@@ -79,7 +78,7 @@ class FmlWorkaroundTests(unittest.TestCase):
             testbench_data.use_validation_testbench_data(hls_model, input_path, output_path)
 
             fml_path = work_dir / "model_graph.fml"
-            hls4ml_build.save_model_graph(hls_model, fml_path)
+            model_graph.save_model_graph(hls_model, fml_path)
 
             reload_dir = work_dir / "reloaded"
             reload_dir.mkdir()
@@ -94,7 +93,7 @@ class FmlWorkaroundTests(unittest.TestCase):
             testbench_data.use_validation_testbench_data(hls_model, input_path, output_path)
 
             fml_path = work_dir / "model_graph.fml"
-            hls4ml_build.save_model_graph(hls_model, fml_path)
+            model_graph.save_model_graph(hls_model, fml_path)
 
             reload_dir = work_dir / "reloaded"
             reload_dir.mkdir()

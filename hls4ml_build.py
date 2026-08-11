@@ -6,8 +6,6 @@ import os
 import re
 from pathlib import Path
 import shutil
-import tarfile
-import tempfile
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 
@@ -25,6 +23,7 @@ from ci.build_metadata import (
     write_csim_metadata,
 )
 from ci.csim_compare import compare_files, parse_tolerance
+from ci.model_graph import MODEL_GRAPH_FILE, save_model_graph
 from ci.parse_csynth_report import parse_and_preserve
 from ci.project_naming import derive_project_name
 from ci.project_restore import (
@@ -49,7 +48,6 @@ from ci.vitis_tools import (
 )
 
 FIFO_FLOW = "vitisunified:fifo_depth_optimization"
-MODEL_GRAPH_FILE = "stage1_artifacts/model_graph.fml"
 
 
 def configure_common(config: dict, model) -> None:
@@ -191,26 +189,6 @@ def stage1_tolerances(args: argparse.Namespace) -> tuple[float, float]:
             "CSIM_ATOL and CSIM_RTOL for the pipeline run."
         ) from exc
     return atol, rtol
-
-
-def verify_saved_model_graph(model_graph_path: Path) -> None:
-    """Confirm a saved .fml embeds its testbench files and reloads normally."""
-    with tarfile.open(model_graph_path, mode="r:gz") as archive:
-        names = {member.name for member in archive.getmembers()}
-    for member_name in ("input_data_tb.npy", "output_data_tb.npy"):
-        if member_name not in names:
-            raise RuntimeError(
-                f"{model_graph_path} is missing expected archive member: {member_name}"
-            )
-    with tempfile.TemporaryDirectory(prefix="fml_verify_") as tmpdir:
-        hls4ml.converters.load_saved_model(model_graph_path, output_dir=Path(tmpdir))
-
-
-def save_model_graph(hls_model, model_graph_path: Path) -> None:
-    """Save a ModelGraph and verify hls4ml embedded its testbench files."""
-    model_graph_path = Path(model_graph_path)
-    hls_model.save(model_graph_path)
-    verify_saved_model_graph(model_graph_path)
 
 
 def synthesize_after_csim() -> int:
