@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ci.parse_csynth_report import load_synthesis_report, parse_and_preserve
+from ci.parse_csynth_report import parse_and_preserve
+from ci.report_parsers import load_synthesis_report
 
 
 FIXTURE = Path(__file__).parent / "fixtures/vitis_2023_2_top_csynth.xml"

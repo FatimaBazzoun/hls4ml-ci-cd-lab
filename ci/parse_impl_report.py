@@ -7,7 +7,12 @@ import argparse
 import json
 from pathlib import Path
 
-from compare_models import is_timing_met, parse_timing_summary, parse_utilization, report_paths
+try:
+    from .compare_models import report_paths
+    from .report_parsers import is_timing_met, parse_timing_summary, parse_utilization
+except ImportError:  # Direct script execution from ci/.
+    from compare_models import report_paths
+    from report_parsers import is_timing_met, parse_timing_summary, parse_utilization
 
 
 def parse_args() -> argparse.Namespace:

@@ -6,64 +6,12 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
-
-METRIC_PATHS = {
-    "lut": "./AreaEstimates/Resources/LUT",
-    "ff": "./AreaEstimates/Resources/FF",
-    "bram": "./AreaEstimates/Resources/BRAM_18K",
-    "dsp": "./AreaEstimates/Resources/DSP",
-    "latency_cycles_min": (
-        "./PerformanceEstimates/SummaryOfOverallLatency/Best-caseLatency"
-    ),
-    "latency_cycles_max": (
-        "./PerformanceEstimates/SummaryOfOverallLatency/Worst-caseLatency"
-    ),
-    "initiation_interval_min": (
-        "./PerformanceEstimates/SummaryOfOverallLatency/Interval-min"
-    ),
-    "initiation_interval_max": (
-        "./PerformanceEstimates/SummaryOfOverallLatency/Interval-max"
-    ),
-}
-
-
-def parse_integer(root: ET.Element, path: str) -> int | None:
-    """Read one integer XML field, preserving absent/non-numeric values as null."""
-    node = root.find(path)
-    if node is None or node.text is None or not node.text.strip():
-        return None
-    try:
-        return int(node.text.strip())
-    except ValueError:
-        return None
-
-
-def valid_synthesis_report(path: Path) -> ET.Element | None:
-    """Return a valid synthesis profile, or None."""
-    try:
-        root = ET.parse(path).getroot()
-    except (ET.ParseError, OSError):
-        return None
-    if (
-        root.tag != "profile"
-        or root.find("./PerformanceEstimates/SummaryOfOverallLatency") is None
-        or root.find("./AreaEstimates/Resources") is None
-    ):
-        return None
-    return root
-
-
-def load_synthesis_report(report_path: Path) -> ET.Element:
-    """Load one explicitly identified C-synthesis report."""
-    if not report_path.is_file():
-        raise FileNotFoundError(f"C-synthesis XML report not found: {report_path}")
-    root = valid_synthesis_report(report_path)
-    if root is None:
-        raise ValueError(f"Invalid C-synthesis XML report: {report_path}")
-    return root
+try:
+    from .report_parsers import CSYNTH_METRIC_PATHS, load_synthesis_report, parse_integer
+except ImportError:  # Direct script execution from ci/.
+    from report_parsers import CSYNTH_METRIC_PATHS, load_synthesis_report, parse_integer
 
 
 def parse_and_preserve(
@@ -91,7 +39,10 @@ def parse_and_preserve(
     result: dict[str, object] = {
         "model": model,
         "stage": "csynth",
-        **{name: parse_integer(root, path) for name, path in METRIC_PATHS.items()},
+        **{
+            name: parse_integer(root, path)
+            for name, path in CSYNTH_METRIC_PATHS.items()
+        },
         "source_report": source_report,
     }
     artifact_dir.mkdir(parents=True, exist_ok=True)
