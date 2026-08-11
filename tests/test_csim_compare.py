@@ -11,6 +11,7 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
+from ci import vitis_tools
 from ci.csim_compare import compare_files, compare_outputs, parse_tolerance
 
 
@@ -594,7 +595,7 @@ class CsimComparisonTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            result = hls4ml_build.write_fifo_depth_artifact(native, artifact)
+            result = vitis_tools.write_fifo_depth_artifact(native, artifact)
             self.assertEqual(result, {"layer1_out": 7, "layer2_out": 16})
             self.assertEqual(json.loads(artifact.read_text()), result)
             self.assertTrue(native.exists())

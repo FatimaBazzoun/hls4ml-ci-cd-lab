@@ -7,7 +7,6 @@ import os
 import re
 from pathlib import Path
 import shutil
-import subprocess
 import tarfile
 import tempfile
 
@@ -21,6 +20,13 @@ from qkeras.utils import load_qmodel
 from ci.csim_compare import compare_files, parse_tolerance
 from ci.parse_csynth_report import parse_and_preserve
 from ci.project_naming import derive_project_name
+from ci.vitis_tools import (
+    generated_top,
+    require_tool,
+    run_command,
+    verify_fifo_sizing_disabled,
+    write_fifo_depth_artifact,
+)
 
 
 FIFO_PROFILE_SAMPLES = 5
@@ -155,12 +161,6 @@ def parse_args() -> argparse.Namespace:
     )
 
     return parser.parse_args()
-
-def require_tool(name: str) -> None:
-    """Fail clearly when a required Vitis executable is unavailable."""
-    if shutil.which(name) is None:
-        raise RuntimeError(f"Required Vitis executable not found on PATH: {name}")
-
 
 def stage1_tolerances(args: argparse.Namespace) -> tuple[float, float]:
     """Validate explicit Stage 1 comparison tolerances from the CLI."""
@@ -347,37 +347,6 @@ def replace_with_downstream_testbench(
     )
 
 
-def run_command(command: list[str], cwd: Path, task: str) -> None:
-    """Run one Stage 1 command and fail immediately on an error."""
-    print(f"Running {task}: {' '.join(command)}")
-    subprocess.run(command, cwd=cwd, check=True)
-
-
-def generated_top(config_path: Path) -> str:
-    """Read the generated synthesis top from the hls4ml configuration."""
-    for line in config_path.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.partition("=")
-        if separator and key.strip() == "syn.top" and value.strip():
-            return value.strip()
-    raise ValueError(f"Generated configuration has no syn.top value: {config_path}")
-
-
-def verify_fifo_sizing_disabled(config_path: Path) -> None:
-    """Require the generated cosimulation configuration to disable FIFO sizing."""
-    if not config_path.exists():
-        raise FileNotFoundError(f"Generated cosimulation configuration not found: {config_path}")
-    settings: dict[str, str] = {}
-    for line in config_path.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.partition("=")
-        if separator:
-            settings[key.strip()] = value.strip()
-    if settings.get("cosim.enable_fifo_sizing") != "false":
-        raise ValueError(
-            "Generated cosimulation configuration must contain "
-            f"cosim.enable_fifo_sizing=false: {config_path}"
-        )
-
-
 def write_build_metadata(
     path: Path,
     *,
@@ -485,38 +454,6 @@ def load_csim_metadata(path: Path) -> dict[str, object]:
     if metadata["operations"] != ["csim"] or metadata["csim_passed"] is not True:
         raise ValueError("CSIM metadata does not confirm a successful CSIM-only job.")
     return metadata
-
-
-def write_fifo_depth_artifact(native_path: Path, artifact_path: Path) -> dict[str, int]:
-    """Validate hls4ml's native FIFO report and copy its optimized values."""
-    if not native_path.exists():
-        raise FileNotFoundError(f"Native FIFO depth report not found: {native_path}")
-    try:
-        native_depths = json.loads(native_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Invalid native FIFO depth report: {native_path}") from exc
-    if not isinstance(native_depths, dict):
-        raise ValueError("Native FIFO depth report must contain a JSON object.")
-
-    optimized_depths: dict[str, int] = {}
-    for fifo_name, depths in native_depths.items():
-        if (
-            not isinstance(fifo_name, str)
-            or not isinstance(depths, dict)
-            or not isinstance(depths.get("optimized"), int)
-            or isinstance(depths.get("optimized"), bool)
-            or depths["optimized"] < 0
-        ):
-            raise ValueError(
-                "Native FIFO depth report has an invalid optimized value for "
-                f"{fifo_name!r}."
-            )
-        optimized_depths[fifo_name] = depths["optimized"]
-
-    artifact_path.write_text(
-        json.dumps(optimized_depths, indent=2) + "\n", encoding="utf-8"
-    )
-    return optimized_depths
 
 
 def relocate_text_file(path: Path, old_root: Path, new_root: Path) -> None:

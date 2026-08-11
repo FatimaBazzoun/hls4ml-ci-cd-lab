@@ -11,6 +11,7 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
+from ci import vitis_tools
 
 
 class VitisContinuationTests(unittest.TestCase):
@@ -397,13 +398,13 @@ class VitisContinuationTests(unittest.TestCase):
                 with self.assertRaisesRegex(
                     ValueError, "cosim.enable_fifo_sizing=false"
                 ):
-                    hls4ml_build.verify_fifo_sizing_disabled(config)
+                    vitis_tools.verify_fifo_sizing_disabled(config)
 
             config.write_text(
                 "syn.top=demo\ncosim.enable_fifo_sizing=false\n",
                 encoding="utf-8",
             )
-            hls4ml_build.verify_fifo_sizing_disabled(config)
+            vitis_tools.verify_fifo_sizing_disabled(config)
 
     def test_missing_workspace_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
