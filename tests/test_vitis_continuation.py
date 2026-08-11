@@ -11,7 +11,7 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
-from ci import build_metadata, csynth_stage, hil_export, vitis_tools
+from ci import build_metadata, csynth_stage, fifo_opt_stage, hil_export, vitis_tools
 
 
 class VitisContinuationTests(unittest.TestCase):
@@ -338,19 +338,19 @@ class VitisContinuationTests(unittest.TestCase):
             os.chdir(root)
             try:
                 with mock.patch.object(
-                    hls4ml_build.hls4ml.converters,
+                    fifo_opt_stage.hls4ml.converters,
                     "load_saved_model",
                     return_value=graph,
                 ) as load_saved, mock.patch.object(
-                    hls4ml_build.hls4ml.model.optimizer, "get_optimizer"
+                    fifo_opt_stage.hls4ml.model.optimizer, "get_optimizer"
                 ) as get_optimizer, mock.patch.object(
-                    hls4ml_build, "require_tool"
+                    fifo_opt_stage, "require_tool"
                 ), mock.patch.object(
-                    hls4ml_build,
+                    fifo_opt_stage,
                     "run_command",
                     side_effect=lambda *args: calls.append(("command", *args)),
                 ), mock.patch.object(
-                    hls4ml_build,
+                    fifo_opt_stage,
                     "parse_and_preserve",
                     return_value={"source_report": str(report)},
                 ) as preserve, mock.patch.object(
@@ -358,9 +358,9 @@ class VitisContinuationTests(unittest.TestCase):
                 ) as load_keras, mock.patch.object(
                     hls4ml_build.hls4ml.converters, "convert_from_keras_model"
                 ) as convert, mock.patch.object(
-                    hls4ml_build, "save_model_graph"
+                    fifo_opt_stage, "save_model_graph"
                 ) as save_model_graph:
-                    self.assertEqual(hls4ml_build.optimize_fifos_after_synth(), 0)
+                    self.assertEqual(fifo_opt_stage.optimize_fifos_after_synth(), 0)
                     load_saved.assert_called_once_with(model_graph, output_dir=root)
                     load_keras.assert_not_called()
                     convert.assert_not_called()

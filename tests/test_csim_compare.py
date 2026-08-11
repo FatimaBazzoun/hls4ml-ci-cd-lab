@@ -360,10 +360,6 @@ class CsimComparisonTests(unittest.TestCase):
                 ), mock.patch.object(
                     hls4ml_build, "compare_files", side_effect=fake_compare
                 ), mock.patch.object(
-                    hls4ml_build,
-                    "parse_and_preserve",
-                    return_value={"source_report": str(report)},
-                ), mock.patch.object(
                     hls4ml_build, "save_model_graph"
                 ) as save_model_graph:
                     self.assertEqual(hls4ml_build.main(), 0)
@@ -560,24 +556,26 @@ class CsimComparisonTests(unittest.TestCase):
 
     def test_fifo_flow_is_separate_from_csim_conversion(self) -> None:
         source = Path(hls4ml_build.__file__).read_text(encoding="utf-8")
-        self.assertIn('FIFO_FLOW = "vitisunified:fifo_depth_optimization"', source)
-        self.assertIn("profiling_fifo_depth=100_000", source)
+        fifo_source = (
+            Path(__file__).resolve().parents[1] / "ci/fifo_opt_stage.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn('FIFO_FLOW = "vitisunified:fifo_depth_optimization"', fifo_source)
+        self.assertIn("profiling_fifo_depth=100_000", fifo_source)
         conversion = source[source.index("def main()") :]
         self.assertNotIn('config["Flows"]', conversion)
-        fifo_function = source[
-            source.index("def optimize_fifos_after_synth()") :
-            source.index("def package_and_cosim_after_synth()")
+        fifo_function = fifo_source[
+            fifo_source.index("def optimize_fifos_after_synth()") :
+            fifo_source.index("def main(")
         ]
         self.assertEqual(fifo_function.count("hls_model.apply_flow(FIFO_FLOW)"), 1)
-        self.assertIn('"{ENABLE_FIFO_SIZING}", "false"', source)
-        self.assertNotIn('"{ENABLE_FIFO_SIZING}", "true"', source)
+        self.assertNotIn('"{ENABLE_FIFO_SIZING}", "true"', fifo_source)
         self.assertIn(
             '"vitis-run",\n                "--mode",\n                "hls",\n                "--csim"',
             source,
         )
         self.assertIn(
             '"v++",\n            "-c",\n            "--mode",\n            "hls"',
-            source,
+            fifo_source,
         )
 
     def test_fifo_depth_artifact_uses_native_optimized_values_without_increment(self) -> None:

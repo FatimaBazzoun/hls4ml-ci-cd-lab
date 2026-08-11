@@ -279,7 +279,7 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertNotIn("hls4ml_build.py", csynth_script)
         self.assertIn("hls4ml_build.py --csim", csim_script)
         self.assertIn(
-            "hls4ml_build.py --fifo-opt-after-synth",
+            "python3 -u ../../ci/fifo_opt_stage.py",
             "\n".join(pipeline["fifo_opt_example"]["script"]),
         )
         self.assertIn(
@@ -556,7 +556,8 @@ class PipelineGenerationTests(unittest.TestCase):
         _, pipeline = self.generate(["models/example.h5"])
         job = pipeline["fifo_opt_example"]
         command_text = "\n".join(job["script"])
-        self.assertEqual(command_text.count("--fifo-opt-after-synth"), 1)
+        self.assertEqual(command_text.count("python3 -u ../../ci/fifo_opt_stage.py"), 1)
+        self.assertNotIn("hls4ml_build.py", command_text)
         for forbidden in (
             "--model",
             "--inputs",
