@@ -17,7 +17,7 @@ CSIM_CMD = (
 )
 CSYNTH_CMD = "python3 -u ../../ci/csynth_stage.py"
 FIFO_OPT_CMD = "python3 -u ../../ci/fifo_opt_stage.py"
-PACKAGE_COSIM_CMD = "python3 -u ../../hls4ml_build.py --package-cosim-after-synth"
+PACKAGE_COSIM_CMD = "python3 -u ../../ci/cosim_stage.py"
 IMPLEMENTATION_CMD = "python3 -u ../../hls4ml_build.py --implement-after-cosim"
 
 # What implementation_<model> actually restores from cosim_<model> (mirrors

@@ -11,7 +11,14 @@ from unittest import mock
 import numpy as np
 
 import hls4ml_build
-from ci import build_metadata, csynth_stage, fifo_opt_stage, hil_export, vitis_tools
+from ci import (
+    build_metadata,
+    cosim_stage,
+    csynth_stage,
+    fifo_opt_stage,
+    hil_export,
+    vitis_tools,
+)
 
 
 class VitisContinuationTests(unittest.TestCase):
@@ -209,12 +216,12 @@ class VitisContinuationTests(unittest.TestCase):
             previous = Path.cwd()
             os.chdir(root)
             try:
-                with mock.patch.object(hls4ml_build, "require_tool"), mock.patch.object(
+                with mock.patch.object(cosim_stage, "require_tool"), mock.patch.object(
+                    cosim_stage, "run_command", side_effect=record
+                ), mock.patch.object(
                     hls4ml_build, "run_command", side_effect=record
                 ):
-                    self.assertEqual(
-                        hls4ml_build.package_and_cosim_after_synth(), 0
-                    )
+                    self.assertEqual(cosim_stage.package_and_cosim_after_synth(), 0)
                     self.assertEqual(hls4ml_build.implement_after_cosim(), 0)
             finally:
                 os.chdir(previous)
@@ -282,11 +289,11 @@ class VitisContinuationTests(unittest.TestCase):
             previous = Path.cwd()
             os.chdir(root)
             try:
-                with mock.patch.object(hls4ml_build, "require_tool"), mock.patch.object(
-                    hls4ml_build, "run_command", side_effect=lambda *args: calls.append(args)
+                with mock.patch.object(cosim_stage, "require_tool"), mock.patch.object(
+                    cosim_stage, "run_command", side_effect=lambda *args: calls.append(args)
                 ):
                     with self.assertRaisesRegex(ValueError, "has 1000 rows; expected 5"):
-                        hls4ml_build.package_and_cosim_after_synth()
+                        cosim_stage.package_and_cosim_after_synth()
             finally:
                 os.chdir(previous)
 
@@ -418,7 +425,7 @@ class VitisContinuationTests(unittest.TestCase):
             os.chdir(root)
             try:
                 with self.assertRaisesRegex(FileNotFoundError, "incomplete"):
-                    hls4ml_build.package_and_cosim_after_synth()
+                    cosim_stage.package_and_cosim_after_synth()
             finally:
                 os.chdir(previous)
 
@@ -432,7 +439,7 @@ class VitisContinuationTests(unittest.TestCase):
             os.chdir(root)
             try:
                 with self.assertRaisesRegex(ValueError, "missing required fields"):
-                    hls4ml_build.package_and_cosim_after_synth()
+                    cosim_stage.package_and_cosim_after_synth()
             finally:
                 os.chdir(previous)
 
@@ -445,14 +452,10 @@ class VitisContinuationTests(unittest.TestCase):
             try:
                 with mock.patch.object(
                     hls4ml_build, "load_qmodel"
-                ) as load_model, mock.patch.object(
-                    hls4ml_build, "require_tool"
-                ), mock.patch.object(
-                    hls4ml_build, "run_command"
-                ), mock.patch(
-                    "sys.argv", ["hls4ml_build.py", "--package-cosim-after-synth"]
+                ) as load_model, mock.patch.object(cosim_stage, "require_tool"), mock.patch.object(
+                    cosim_stage, "run_command"
                 ):
-                    self.assertEqual(hls4ml_build.main(), 0)
+                    self.assertEqual(cosim_stage.main([]), 0)
                     load_model.assert_not_called()
             finally:
                 os.chdir(previous)

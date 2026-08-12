@@ -40,61 +40,25 @@ class RestoreModeDispatchTests(unittest.TestCase):
         with patch.object(sys, "argv", ["hls4ml_build.py", *argv]):
             return hls4ml_build.parse_args()
 
-    def test_package_cosim_flag_parses(self) -> None:
-        args = self.parse(["--package-cosim-after-synth"])
-        self.assertTrue(args.package_cosim_after_synth)
-        self.assertFalse(args.implement_after_cosim)
-
     def test_implement_after_cosim_flag_parses(self) -> None:
         args = self.parse(["--implement-after-cosim"])
         self.assertTrue(args.implement_after_cosim)
-        self.assertFalse(args.package_cosim_after_synth)
-
-    def test_package_cosim_dispatches_to_its_own_function(self) -> None:
-        with patch.object(
-            hls4ml_build, "package_and_cosim_after_synth", return_value=0
-        ) as mock_fn, patch.object(
-            hls4ml_build, "implement_after_cosim"
-        ) as mock_other, patch.object(
-            sys, "argv", ["hls4ml_build.py", "--package-cosim-after-synth"]
-        ):
-            rc = hls4ml_build.main()
-        mock_fn.assert_called_once_with()
-        mock_other.assert_not_called()
-        self.assertEqual(rc, 0)
 
     def test_implement_after_cosim_dispatches_to_its_own_function(self) -> None:
         with patch.object(
             hls4ml_build, "implement_after_cosim", return_value=0
         ) as mock_fn, patch.object(
-            hls4ml_build, "package_and_cosim_after_synth"
-        ) as mock_other, patch.object(
             sys, "argv", ["hls4ml_build.py", "--implement-after-cosim"]
         ):
             rc = hls4ml_build.main()
         mock_fn.assert_called_once_with()
-        mock_other.assert_not_called()
         self.assertEqual(rc, 0)
-
-    def test_both_new_flags_together_is_rejected(self) -> None:
-        with patch.object(
-            sys,
-            "argv",
-            [
-                "hls4ml_build.py",
-                "--package-cosim-after-synth",
-                "--implement-after-cosim",
-            ],
-        ):
-            with self.assertRaises(SystemExit) as ctx:
-                hls4ml_build.main()
-        self.assertIn("Select only one restore-only mode", str(ctx.exception))
 
     def test_new_flag_combined_with_model_is_rejected(self) -> None:
         with patch.object(
             sys,
             "argv",
-            ["hls4ml_build.py", "--package-cosim-after-synth", "--model", "foo.h5"],
+            ["hls4ml_build.py", "--implement-after-cosim", "--model", "foo.h5"],
         ):
             with self.assertRaises(SystemExit) as ctx:
                 hls4ml_build.main()
@@ -111,6 +75,7 @@ class RestoreModeDispatchTests(unittest.TestCase):
             "--continue-after-synth",
             "--csynth-from-csim",
             "--fifo-opt-after-synth",
+            "--package-cosim-after-synth",
         ):
             with self.subTest(flag=flag), patch.object(
                 sys, "argv", ["hls4ml_build.py", flag]
