@@ -10,8 +10,8 @@ variables:
   TEST_MODELS: ""
   # Empty preserves the current Stage-1 defaults where applicable.
   REUSE_FACTOR: ""
-  CLOCK_PERIOD_NS: ""
-  PROFILING_FIFO_DEPTH: ""
+  CLOCK_PERIOD_NS: "5"
+  PROFILING_FIFO_DEPTH: "100000"
   TARGET_BOARD: "zcu102"
   SKIP_COSIM: "false"
   SKIP_HIL: "false"

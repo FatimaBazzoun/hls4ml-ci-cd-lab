@@ -49,6 +49,11 @@ class PipelineGenerationTests(unittest.TestCase):
             "SKIP_HIL", "TARGET_BOARD", "PROFILING_FIFO_DEPTH",
         }
         self.assertTrue(names <= pipeline["variables"].keys())
+        self.assertEqual(pipeline["variables"]["CLOCK_PERIOD_NS"], "5")
+        self.assertEqual(pipeline["variables"]["PROFILING_FIFO_DEPTH"], "100000")
+        self.assertEqual(pipeline["variables"]["TARGET_BOARD"], "zcu102")
+        self.assertEqual(pipeline["variables"]["SKIP_COSIM"], "false")
+        self.assertEqual(pipeline["variables"]["SKIP_HIL"], "false")
         forwarded = pipeline["run_model_pipeline"]["variables"]
         for name in names:
             self.assertEqual(forwarded[name], f"${name}")

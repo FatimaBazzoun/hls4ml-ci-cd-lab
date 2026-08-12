@@ -57,8 +57,8 @@ requirements.
 | `MODELS_DIR` | `models` | Directory scanned for `.h5` and `.keras` models |
 | `TEST_MODELS` | empty | Optional comma-separated model filenames to build |
 | `REUSE_FACTOR` | empty (`1` currently) | Positive-integer Stage-1 override; empty preserves repository behavior |
-| `CLOCK_PERIOD_NS` | empty (`5` currently) | Finite positive Stage-1 HLS clock period in nanoseconds |
-| `PROFILING_FIFO_DEPTH` | empty (`100000` currently) | Positive temporary FIFO occupancy-profiling depth |
+| `CLOCK_PERIOD_NS` | `5` | Finite positive Stage-1 HLS clock period in nanoseconds |
+| `PROFILING_FIFO_DEPTH` | `100000` | Positive temporary FIFO occupancy-profiling depth |
 | `TARGET_BOARD` | `zcu102` | Target-board selector; only ZCU102 is currently accepted and validated |
 | `SKIP_COSIM` | `false` | `true` skips RTL COSIM and routes the post-FIFO project directly to implementation |
 | `SKIP_HIL` | `false` | `true` skips the board job while comparison and dashboard generation continue |
