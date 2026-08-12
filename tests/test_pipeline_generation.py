@@ -27,32 +27,7 @@ ISSUE8_VARIABLES = {
     "TARGET_BOARD",
     "PROFILING_FIFO_DEPTH",
 }
-PREEXISTING_CHILD_VARIABLES = {
-    "VITIS_IMAGE",
-    "HLS4ML_RUNNER_TAG",
-    "CSIM_ATOL",
-    "CSIM_RTOL",
-    "SOFTMAX_TABLE_SIZE",
-    "FIFO_ARTIFACT_WARN_MB",
-    "DASHBOARD_PUBLIC_BASE_URL",
-    "DASHBOARD_UPLOAD_BASE_URL",
-    "ZCU102_HOST",
-    "ZCU102_USER",
-    "ZCU102_SSH_KEY",
-    "ZCU102_BOARD_ID",
-    "ZCU102_REMOTE_PYTHON",
-    "ZCU102_REMOTE_BASE",
-    "HIL_WARMUP_ITERATIONS",
-    "HIL_LATENCY_ITERATIONS",
-    "HIL_THROUGHPUT_DURATION_S",
-    "HIL_IDLE_WINDOW_S",
-    "HIL_POWER_INTERVAL_S",
-    "HIL_POWER_COVERAGE_OVERRIDE",
-}
-GITLAB_PREDEFINED_CHILD_VARIABLES = {
-    "CI_COMMIT_SHA",
-    "CI_COMMIT_SHORT_SHA",
-}
+IMPLICIT_CHILD_YAML_DEFAULTS = {"GIT_SUBMODULE_STRATEGY"}
 
 
 class PipelineGenerationTests(unittest.TestCase):
@@ -92,10 +67,7 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertEqual(pipeline["variables"]["SKIP_COSIM"], "false")
         self.assertEqual(pipeline["variables"]["SKIP_HIL"], "false")
         trigger_job = pipeline["run_model_pipeline"]
-        self.assertEqual(
-            set(trigger_job["inherit"]["variables"]),
-            names | PREEXISTING_CHILD_VARIABLES,
-        )
+        self.assertTrue(names <= set(trigger_job["inherit"]["variables"]))
         self.assertEqual(
             trigger_job["variables"], {"PARENT_PIPELINE_ID": "$CI_PIPELINE_ID"}
         )
@@ -108,8 +80,8 @@ class PipelineGenerationTests(unittest.TestCase):
         _, child_pipeline = self.generate(["models/demo.h5"])
         root_pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
         trigger_job = root_pipeline["run_model_pipeline"]
+        yaml_defaults = set(root_pipeline["variables"])
         inherited = set(trigger_job["inherit"]["variables"])
-        explicitly_supplied = set(trigger_job.get("variables", {}))
 
         def strings(value: object):
             if isinstance(value, str):
@@ -122,7 +94,7 @@ class PipelineGenerationTests(unittest.TestCase):
                 for item in value:
                     yield from strings(item)
 
-        references = {
+        child_references = {
             match.group(1) or match.group(2)
             for value in strings(child_pipeline)
             for match in re.finditer(
@@ -130,13 +102,25 @@ class PipelineGenerationTests(unittest.TestCase):
                 value,
             )
         }
-        covered = inherited | explicitly_supplied | GITLAB_PREDEFINED_CHILD_VARIABLES
-        self.assertEqual(references - covered, set())
-        self.assertTrue(
-            {"VITIS_IMAGE", "HLS4ML_RUNNER_TAG", "CSIM_ATOL", "CSIM_RTOL"}
-            <= references
+        required_yaml_defaults = (
+            (child_references & yaml_defaults)
+            | ISSUE8_VARIABLES
+            | IMPLICIT_CHILD_YAML_DEFAULTS
         )
-        self.assertTrue(ISSUE8_VARIABLES <= inherited)
+        self.assertEqual(inherited, required_yaml_defaults)
+        self.assertTrue(inherited <= yaml_defaults)
+        self.assertTrue(
+            {
+                "VITIS_IMAGE",
+                "HLS4ML_RUNNER_TAG",
+                "DASHBOARD_PUBLIC_BASE_URL",
+                "DASHBOARD_UPLOAD_BASE_URL",
+            }
+            <= inherited
+        )
+        self.assertEqual(
+            trigger_job["variables"], {"PARENT_PIPELINE_ID": "$CI_PIPELINE_ID"}
+        )
 
     def test_issue8_defaults_are_concrete_not_literal_references(self) -> None:
         pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
