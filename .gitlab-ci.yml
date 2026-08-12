@@ -113,7 +113,14 @@ generate_model_pipeline:
 
 run_model_pipeline:
   inherit:
-    variables: false
+    variables:
+      - TEST_MODELS
+      - REUSE_FACTOR
+      - CLOCK_PERIOD_NS
+      - PROFILING_FIFO_DEPTH
+      - TARGET_BOARD
+      - SKIP_COSIM
+      - SKIP_HIL
   stage: build
   needs:
     - generate_model_pipeline
@@ -127,10 +134,3 @@ run_model_pipeline:
       pipeline_variables: true
   variables:
     PARENT_PIPELINE_ID: $CI_PIPELINE_ID
-    TEST_MODELS: $TEST_MODELS
-    REUSE_FACTOR: $REUSE_FACTOR
-    CLOCK_PERIOD_NS: $CLOCK_PERIOD_NS
-    PROFILING_FIFO_DEPTH: $PROFILING_FIFO_DEPTH
-    TARGET_BOARD: $TARGET_BOARD
-    SKIP_COSIM: $SKIP_COSIM
-    SKIP_HIL: $SKIP_HIL

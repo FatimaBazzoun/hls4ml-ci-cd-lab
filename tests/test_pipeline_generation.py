@@ -18,6 +18,15 @@ CSYNTH_SCRIPT = REPO_ROOT / "ci/csynth_stage.py"
 COSIM_SCRIPT = REPO_ROOT / "ci/cosim_stage.py"
 IMPLEMENT_SCRIPT = REPO_ROOT / "ci/implement_stage.py"
 ROOT_PIPELINE = REPO_ROOT / ".gitlab-ci.yml"
+ISSUE8_VARIABLES = {
+    "TEST_MODELS",
+    "REUSE_FACTOR",
+    "CLOCK_PERIOD_NS",
+    "SKIP_COSIM",
+    "SKIP_HIL",
+    "TARGET_BOARD",
+    "PROFILING_FIFO_DEPTH",
+}
 
 
 class PipelineGenerationTests(unittest.TestCase):
@@ -29,13 +38,18 @@ class PipelineGenerationTests(unittest.TestCase):
             (artifacts / "models_to_test.txt").write_text(
                 "\n".join(models) + "\n", encoding="utf-8"
             )
+            clean_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in ISSUE8_VARIABLES
+            }
             subprocess.run(
                 ["python3", str(GENERATOR)],
                 cwd=root,
                 check=True,
                 capture_output=True,
                 text=True,
-                env={**os.environ, **(env or {})},
+                env={**clean_env, **(env or {})},
             )
             text = (artifacts / "model-child-pipeline.yml").read_text(
                 encoding="utf-8"
@@ -44,19 +58,27 @@ class PipelineGenerationTests(unittest.TestCase):
 
     def test_issue8_variables_are_declared_and_forwarded(self) -> None:
         pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
-        names = {
-            "TEST_MODELS", "REUSE_FACTOR", "CLOCK_PERIOD_NS", "SKIP_COSIM",
-            "SKIP_HIL", "TARGET_BOARD", "PROFILING_FIFO_DEPTH",
-        }
+        names = ISSUE8_VARIABLES
         self.assertTrue(names <= pipeline["variables"].keys())
         self.assertEqual(pipeline["variables"]["CLOCK_PERIOD_NS"], "5")
         self.assertEqual(pipeline["variables"]["PROFILING_FIFO_DEPTH"], "100000")
         self.assertEqual(pipeline["variables"]["TARGET_BOARD"], "zcu102")
         self.assertEqual(pipeline["variables"]["SKIP_COSIM"], "false")
         self.assertEqual(pipeline["variables"]["SKIP_HIL"], "false")
-        forwarded = pipeline["run_model_pipeline"]["variables"]
-        for name in names:
-            self.assertEqual(forwarded[name], f"${name}")
+        trigger_job = pipeline["run_model_pipeline"]
+        self.assertEqual(set(trigger_job["inherit"]["variables"]), names)
+        self.assertEqual(
+            trigger_job["variables"], {"PARENT_PIPELINE_ID": "$CI_PIPELINE_ID"}
+        )
+        self.assertTrue(trigger_job["trigger"]["forward"]["yaml_variables"])
+        self.assertTrue(trigger_job["trigger"]["forward"]["pipeline_variables"])
+        for value in trigger_job["variables"].values():
+            self.assertNotIn(value, {f"${name}" for name in names})
+
+    def test_issue8_defaults_are_concrete_not_literal_references(self) -> None:
+        pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
+        for name in ISSUE8_VARIABLES:
+            self.assertNotEqual(pipeline["variables"][name], f"${name}")
 
     def test_test_models_default_and_explicit_selection(self) -> None:
         root_pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
@@ -70,7 +92,11 @@ class PipelineGenerationTests(unittest.TestCase):
             for name in ("b.keras", "a.h5", "ignored.txt"):
                 (root / "models" / name).write_text("fixture", encoding="utf-8")
             (root / "ci_artifacts").mkdir()
-            default_env = {key: value for key, value in os.environ.items() if key != "TEST_MODELS"}
+            default_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in ISSUE8_VARIABLES
+            }
             subprocess.run(
                 ["python3", "-c", selection_script], cwd=root, check=True,
                 env=default_env,
@@ -79,7 +105,7 @@ class PipelineGenerationTests(unittest.TestCase):
             self.assertEqual(selected, ["models/a.h5", "models/b.keras"])
             subprocess.run(
                 ["python3", "-c", selection_script], cwd=root, check=True,
-                env={**os.environ, "TEST_MODELS": "b.keras,a.h5"},
+                env={**default_env, "TEST_MODELS": "b.keras,a.h5"},
             )
             selected = (root / "ci_artifacts/models_to_test.txt").read_text().splitlines()
             self.assertEqual(selected, ["models/b.keras", "models/a.h5"])
@@ -109,7 +135,16 @@ class PipelineGenerationTests(unittest.TestCase):
                 (root / "ci_artifacts/models_to_test.txt").write_text("models/demo.h5\n")
                 result = subprocess.run(
                     ["python3", str(GENERATOR)], cwd=root,
-                    env={**os.environ, **env}, capture_output=True, text=True,
+                    env={
+                        **{
+                            key: value
+                            for key, value in os.environ.items()
+                            if key not in ISSUE8_VARIABLES
+                        },
+                        **env,
+                    },
+                    capture_output=True,
+                    text=True,
                 )
                 self.assertNotEqual(result.returncode, 0)
 
