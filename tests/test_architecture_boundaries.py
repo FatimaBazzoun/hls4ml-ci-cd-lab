@@ -81,6 +81,13 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             "implement_after_cosim",
         ):
             self.assertNotIn(obsolete_symbol, source)
+        for obsolete_flag in (
+            "--csynth-from-csim",
+            "--fifo-opt-after-synth",
+            "--package-cosim-after-synth",
+            "--implement-after-cosim",
+        ):
+            self.assertNotIn(obsolete_flag, source)
 
     def test_no_ci_module_imports_root(self) -> None:
         for path in sorted(CI_DIR.glob("*.py")):
@@ -92,18 +99,22 @@ class ArchitectureBoundaryTests(unittest.TestCase):
                 )
 
     def test_stage_entrypoints_exist_and_define_main(self) -> None:
+        stage_modules = {f"ci.{Path(name).stem}" for name in STAGE_ENTRYPOINTS}
         for filename in STAGE_ENTRYPOINTS:
             path = CI_DIR / filename
             with self.subTest(module=filename):
                 self.assertTrue(path.is_file())
                 self.assertIn("main", functions(path))
+                self.assertTrue(imports(path).isdisjoint(stage_modules))
 
     def test_helpers_have_no_cli_main_or_argparse(self) -> None:
+        stage_modules = {f"ci.{Path(name).stem}" for name in STAGE_ENTRYPOINTS}
         for filename in HELPERS:
             path = CI_DIR / filename
             with self.subTest(module=filename):
                 self.assertNotIn("main", functions(path))
                 self.assertNotIn("argparse", imports(path))
+                self.assertTrue(imports(path).isdisjoint(stage_modules))
 
     def test_generated_pipeline_command_ownership(self) -> None:
         assignments = literal_assignments(PIPELINE_GENERATOR)
