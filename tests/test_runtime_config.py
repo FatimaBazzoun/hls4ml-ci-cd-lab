@@ -61,6 +61,9 @@ class RuntimeConfigTests(unittest.TestCase):
         with self.env(SKIP_HIL="yes"):
             with self.assertRaisesRegex(ValueError, "true or false"):
                 runtime_config.boolean("SKIP_HIL")
+        with self.env(SKIP_COSIM="1"):
+            with self.assertRaisesRegex(ValueError, "true or false"):
+                runtime_config.boolean("SKIP_COSIM")
 
 
 if __name__ == "__main__":

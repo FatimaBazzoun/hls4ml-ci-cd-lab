@@ -23,17 +23,17 @@ from ci.vitis_tools import generated_top, run_command  # noqa: E402
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse implementation-stage arguments."""
     parser = argparse.ArgumentParser(
-        description="Implement a COSIM-verified Vitis Unified project"
+        description="Implement a restored Vitis Unified project"
     )
     return parser.parse_args(argv)
 
 
 def implement_after_cosim() -> int:
-    """Implement and produce a bitstream for a COSIM-verified project.
+    """Implement and produce a bitstream from a restored project.
 
     Restores the project the same way every other continuation stage does,
-    then re-verifies the C-synthesis report fingerprint that ci/cosim_stage.py
-    stamped into build_metadata.json before running link_system.sh. That
+    then re-verifies the post-FIFO C-synthesis report fingerprint before
+    running link_system.sh. That
     script performs synthesis, implementation, place and route, and bitstream
     generation internally. Finally, the complete Stage 4 HIL handoff is
     assembled in export/.
@@ -69,15 +69,16 @@ def implement_after_cosim() -> int:
     top = generated_top(output_dir / "hls_kernel_config_csim.cfg")
 
     # link_system.sh references this .xo by a path relative to linker_dir. It
-    # was produced by the COSIM packaging step and is not regenerated here.
+    # was produced by post-FIFO v++ compilation or COSIM packaging and is not
+    # regenerated here.
     kernel_xo = hls_exec_dir / f"{top}.xo"
     if not kernel_xo.exists():
         raise FileNotFoundError(
             f"Packaged kernel object not found: {kernel_xo}. "
             "link_system.sh references this file by a path relative to "
-            "vitis_workspace/system_link/, produced by cosim_<model>'s "
-            "packaging step and expected to still be present here - check "
-            "that cosim_<model>'s artifact still carries "
+            "vitis_workspace/system_link/, produced by post-FIFO compilation "
+            "or COSIM packaging and expected to still be present here - check "
+            "that the selected upstream artifact still carries "
             "vitis_unified_project/*.xo alongside system_link/."
         )
 

@@ -111,7 +111,7 @@ class ImplementStageTests(unittest.TestCase):
                 text=True,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Implement a COSIM-verified", result.stdout)
+        self.assertIn("Implement a restored", result.stdout)
 
     def test_implementation_restores_and_exports_hil_handoff(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -141,6 +141,27 @@ class ImplementStageTests(unittest.TestCase):
             command_text = " ".join(calls[0][0])
             for forbidden in ("--csim", "--cosim", "--compile", "v++"):
                 self.assertNotIn(forbidden, command_text)
+
+    def test_implementation_accepts_post_fifo_handoff_without_cosim_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, _, hls_exec, linker = self.make_project(root)
+            (output / "tb_data/rtl_cosim_results.log").unlink()
+            previous = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(
+                    implement_stage, "run_command"
+                ) as run_command, mock.patch.object(
+                    implement_stage, "finalize_hil_export"
+                ):
+                    self.assertEqual(implement_stage.implement_after_cosim(), 0)
+            finally:
+                os.chdir(previous)
+            run_command.assert_called_once_with(
+                ["./link_system.sh"], linker, "implementation and bitstream"
+            )
+            self.assertTrue((hls_exec / "demo_project_axi_stream.xo").is_file())
 
     def test_link_failure_propagates_and_skips_hil_export(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
