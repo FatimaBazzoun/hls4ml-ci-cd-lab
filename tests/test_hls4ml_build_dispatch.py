@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise hls4ml_build.py's argument parsing and restore-mode dispatch.
+"""Exercise the Stage 1-only hls4ml_build.py argument surface.
 
 hls4ml_build.py imports hls4ml/numpy/qkeras unconditionally at module
 level, and those aren't installed in every environment this suite runs
@@ -39,6 +39,36 @@ class RootBuildDispatchTests(unittest.TestCase):
     def parse(self, argv: list[str]):
         with patch.object(sys, "argv", ["hls4ml_build.py", *argv]):
             return hls4ml_build.parse_args()
+
+    def test_stage1_csim_arguments_parse(self) -> None:
+        args = self.parse(
+            [
+                "--csim",
+                "--model",
+                "demo.h5",
+                "--inputs",
+                "inputs.npy",
+                "--csim-atol",
+                "1e-5",
+                "--csim-rtol",
+                "2e-5",
+            ]
+        )
+        self.assertTrue(args.csim)
+        self.assertEqual(args.model, "demo.h5")
+        self.assertEqual(args.inputs, "inputs.npy")
+        self.assertEqual(args.csim_atol, "1e-5")
+        self.assertEqual(args.csim_rtol, "2e-5")
+
+    def test_root_exposes_no_later_stage_entrypoints(self) -> None:
+        for name in (
+            "synthesize_after_csim",
+            "optimize_fifos_after_synth",
+            "package_and_cosim_after_synth",
+            "implement_after_cosim",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(hls4ml_build, name))
 
     def test_removed_legacy_flags_are_rejected(self) -> None:
         for flag in (

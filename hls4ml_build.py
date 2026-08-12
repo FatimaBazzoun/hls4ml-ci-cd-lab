@@ -1,4 +1,4 @@
-"""Build one Keras/QKeras model with hls4ml's Vitis Unified backend."""
+"""Run Stage 1 model conversion, C simulation, and correctness checks."""
 
 import argparse
 import os
@@ -90,8 +90,8 @@ def configure_common(config: dict, model) -> None:
             layer_config["Precision"]["accum"] = accum_precision
 
 def parse_args() -> argparse.Namespace:
-    """Parse command-line arguments for a single hls4ml pipeline stage."""
-    parser = argparse.ArgumentParser(description="HLS4ML build (Vitis Unified)")
+    """Parse command-line arguments for the initial CSIM stage."""
+    parser = argparse.ArgumentParser(description="HLS4ML Stage 1 CSIM (Vitis Unified)")
 
     # Required for the initial model conversion / C-simulation stage.
     parser.add_argument("--model", help="Path to Keras model file")
@@ -143,7 +143,7 @@ def stage1_tolerances(args: argparse.Namespace) -> tuple[float, float]:
 
 
 def main() -> int:
-    """Convert and optionally build one model with the Vitis Unified backend."""
+    """Convert one model, run CSIM, and preserve the Stage 1 handoff."""
     args = parse_args()
 
     if not args.model:
