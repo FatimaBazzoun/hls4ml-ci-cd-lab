@@ -40,9 +40,8 @@ release package does not include trained model files or NumPy test vectors.
   privilege escalation. If the board's PYNQ-capable interpreter is not
   `python3`, set `ZCU102_REMOTE_PYTHON` to its executable path.
 
-The reference setup used for the poster targeted a Xilinx ZCU102 board with
-PYNQ. Other boards can be used by adapting the hls4ml board, part, platform,
-and board-side assumptions in `hls4ml_build.py` and `ci/hil_run.py`.
+The validated target is a Xilinx ZCU102 board with PYNQ. `TARGET_BOARD` currently
+accepts only `zcu102`; other boards are not claimed as verified end-to-end.
 
 For the author's CERN lab setup, `HLS4ML_RUNNER_TAG` was `fpga-mid`,
 `VITIS_IMAGE` was `registry.cern.ch/ci4fpga/vivado:2023.2`, and dashboards were
@@ -57,6 +56,12 @@ requirements.
 | `VITIS_IMAGE` | `your-vitis-2023.2-image` | Container image used by CI jobs |
 | `MODELS_DIR` | `models` | Directory scanned for `.h5` and `.keras` models |
 | `TEST_MODELS` | empty | Optional comma-separated model filenames to build |
+| `REUSE_FACTOR` | empty (`1` currently) | Positive-integer Stage-1 override; empty preserves repository behavior |
+| `CLOCK_PERIOD_NS` | empty (`5` currently) | Finite positive Stage-1 HLS clock period in nanoseconds |
+| `PROFILING_FIFO_DEPTH` | empty (`100000` currently) | Positive temporary FIFO occupancy-profiling depth |
+| `TARGET_BOARD` | `zcu102` | Target-board selector; only ZCU102 is currently accepted and validated |
+| `SKIP_COSIM` | `false` | `true` skips RTL COSIM and routes the post-FIFO project directly to implementation |
+| `SKIP_HIL` | `false` | `true` skips the board job while comparison and dashboard generation continue |
 | `DASHBOARD_PUBLIC_BASE_URL` | empty | Public base URL for rendered dashboards |
 | `DASHBOARD_UPLOAD_BASE_URL` | empty | Upload base URL that accepts `curl -T ... -X PUT` |
 | `ZCU102_HOST` | unset | ZCU102 hostname or IP address |
@@ -81,6 +86,24 @@ HIL runs require all three SSH variables (`ZCU102_HOST`, `ZCU102_USER`, and
 causes the allowed-failure HIL job to report a warning rather than success.
 SSH always uses batch mode and the supplied identity only. It does not persist
 host keys (`StrictHostKeyChecking=no`, `UserKnownHostsFile=/dev/null`).
+
+### Runtime build controls (Issue 8)
+
+Set variables in GitLab's **Run pipeline** form; editing `.gitlab-ci.yml` is not
+required. Empty configuration overrides preserve the current defaults. For
+example, `TEST_MODELS=a.h5,b.h5`, `REUSE_FACTOR=4`, and
+`CLOCK_PERIOD_NS=3.25` build only those models with the requested Stage-1 HLS
+settings. `REUSE_FACTOR` and `PROFILING_FIFO_DEPTH` accept positive integers;
+`CLOCK_PERIOD_NS` accepts a finite positive number; skip variables accept only
+`true` or `false` (case-insensitive). Invalid values fail during configuration
+or child-pipeline generation.
+
+Only `SKIP_COSIM` and `SKIP_HIL` change the generated DAG. With both `false` or
+unset, commands, dependencies, artifacts, and failure semantics are unchanged.
+When COSIM is skipped, implementation consumes the complete post-FIFO artifact,
+including the `.xo` produced by explicit post-FIFO synthesis. When HIL is
+skipped, GitLab marks the board job intentionally skipped and the dashboard
+renders without HIL data rather than reporting a board failure.
 
 The runner creates `hls4ml_hil/<pipeline-id>/<job-id>/<model>` relative to the
 remote user's home directory, transfers the validated Stage 3 handoff there,
