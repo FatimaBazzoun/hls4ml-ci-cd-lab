@@ -16,6 +16,7 @@ if str(REPO_ROOT) not in sys.path:
 from ci.build_metadata import load_build_metadata, write_build_metadata  # noqa: E402
 from ci.model_graph import MODEL_GRAPH_FILE, save_model_graph  # noqa: E402
 from ci.parse_csynth_report import parse_and_preserve  # noqa: E402
+from ci.runtime_config import profiling_fifo_depth  # noqa: E402
 from ci.testbench_data import FIFO_PROFILE_SAMPLES, validate_testbench_data  # noqa: E402
 from ci.vitis_tools import (  # noqa: E402
     generated_top,
@@ -56,7 +57,7 @@ def optimize_fifos_after_synth() -> int:
     )
     hls_model.config.config["OutputDir"] = str(output_dir)
     hls4ml.model.optimizer.get_optimizer(FIFO_FLOW).configure(
-        profiling_fifo_depth=100_000
+        profiling_fifo_depth=profiling_fifo_depth()
     )
 
     print("FIFO_OPTIMIZATION_START")

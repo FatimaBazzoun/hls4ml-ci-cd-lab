@@ -15,6 +15,7 @@ from ci.build_metadata import write_csim_metadata
 from ci.csim_compare import compare_files, parse_tolerance
 from ci.model_graph import MODEL_GRAPH_FILE, save_model_graph
 from ci.project_naming import derive_project_name
+from ci.runtime_config import clock_period_text, reuse_factor, target_board
 from ci.testbench_data import (
     load_testbench_data,
     prepare_stage1_datasets,
@@ -32,7 +33,7 @@ def configure_common(config: dict, model) -> None:
         model: Loaded Keras/QKeras model. The model name determines whether
             8-bit or 16-bit precision defaults are used.
     """
-    config["Model"]["ReuseFactor"] = 1
+    config["Model"]["ReuseFactor"] = reuse_factor()
     config["Model"]["Strategy"] = "Latency"
 
     # Select output and accumulator precision based on the model bit width.
@@ -204,15 +205,16 @@ def main() -> int:
         print("Config generated\n")
 
         print("[3/4] Converting to HLS4ML project files...")
+        board = target_board()
         hls_model = hls4ml.converters.convert_from_keras_model(
             loaded_model,
             hls_config=config,
             output_dir=str(output_dir),
             project_name=project_name,
             backend="VitisUnified",
-            board="zcu102",
+            board=board,
             part="xczu9eg-ffvb1156-2-e",
-            clock_period="5ns",
+            clock_period=clock_period_text(),
             io_type="io_stream",
             input_type="float",
             output_type="float",

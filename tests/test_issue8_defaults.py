@@ -90,10 +90,10 @@ class Issue8DefaultBehaviorTests(unittest.TestCase):
         fifo_source = (ROOT / "ci/fifo_opt_stage.py").read_text(encoding="utf-8")
         tree = ast.parse(build_source)
         literals = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)]
-        self.assertIn("zcu102", literals)
-        self.assertIn("5ns", literals)
-        self.assertIn('config["Model"]["ReuseFactor"] = 1', build_source)
-        self.assertIn("profiling_fifo_depth=100_000", fifo_source)
+        self.assertIn("board = target_board()", build_source)
+        self.assertIn("clock_period=clock_period_text()", build_source)
+        self.assertIn('config["Model"]["ReuseFactor"] = reuse_factor()', build_source)
+        self.assertIn("profiling_fifo_depth=profiling_fifo_depth()", fifo_source)
 
 
 if __name__ == "__main__":
