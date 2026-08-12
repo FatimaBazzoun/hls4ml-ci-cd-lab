@@ -598,6 +598,12 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertIn("xsim.dir", cleanup[1])
         self.assertTrue(all('"$profiling_dir"' in line for line in cleanup))
         self.assertNotIn("*.log", command_text)
+        self.assertIn(
+            "python3 ../../ci/check_artifact_size.py "
+            "--project-dir . --recursive --warn-only",
+            job["script"],
+        )
+        self.assertEqual(job["artifacts"]["paths"], ["results/example/"])
 
     def test_cosim_job_prunes_simulation_scratch(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])

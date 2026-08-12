@@ -100,7 +100,12 @@ users, keys, or other credentials in the lock name.
 - `.gitlab-ci.yml`: parent GitLab pipeline.
 - `ci/generate_child_pipeline.py`: writes the generated per-model child
   pipeline.
-- `hls4ml_build.py`: hls4ml conversion and Vitis Unified build wrapper.
+- `hls4ml_build.py`: Stage-1 model conversion, project generation, and CSIM.
+- `ci/csynth_stage.py`: initial C synthesis and estimate-report handoff.
+- `ci/fifo_opt_stage.py`: FIFO profiling, depth optimization, and explicit
+  post-FIFO C synthesis.
+- `ci/cosim_stage.py`: final RTL COSIM and implementation handoff packaging.
+- `ci/implement_stage.py`: implementation/P&R and HIL export.
 - `ci/compare_models.py`: parses Vitis reports and writes
   `ci_artifacts/model_comparison.json`.
 - `ci/model_metadata.py`: extracts model-card metadata from Keras/QKeras files.
@@ -146,7 +151,7 @@ The default build uses:
 | Clock period | `5ns` |
 | IO type | `io_stream` |
 | AXI mode | `axi_stream` |
-| Build stages | `--csim` → `--csynth-from-csim` → `--fifo-opt-after-synth` → `--package-cosim-after-synth` → `--implement-after-cosim` |
+| Build stages | `hls4ml_build.py --csim` → `ci/csynth_stage.py` → `ci/fifo_opt_stage.py` → `ci/cosim_stage.py` → `ci/implement_stage.py` |
 
 The base environment installs hls4ml from the VitisUnified-branch fork
 revision
@@ -167,14 +172,17 @@ The pipeline has a parent pipeline and a generated child pipeline:
 2. Parent `generate_model_pipeline` writes
    `ci_artifacts/model-child-pipeline.yml`.
 3. Parent `run_model_pipeline` triggers the generated child pipeline.
-4. Child `build_<model>` jobs run in parallel and publish `results/<model>/`
-   artifacts. Build jobs are `allow_failure: true` so one failed model does not
-   block the full comparison.
-5. Child `compare_models` parses completed Vitis Unified reports, stages board
-   artifacts, and writes `model_comparison.json`.
+4. Each model has an independent, parallel chain of `csim_<model>`,
+   `csynth_<model>`, `fifo_opt_<model>`, `cosim_<model>`, and
+   `implementation_<model>` jobs. CSIM, CSYNTH, and FIFO failures are strict;
+   COSIM and implementation use `allow_failure: true`.
+5. Child `compare_models` runs with `when: always`, compares every completed
+   implementation artifact available, and writes `model_comparison.json` even
+   when another model path failed or was unavailable.
 6. Child `hil_run` validates and copies the Stage 3 export to the ZCU102, runs
-   the board benchmark, and publishes the merged schema-v1
-   `ci_artifacts/hil/hil_results.json` contract for Stage 5.
+   the board benchmark, and publishes merged `ci_artifacts/hil/hil_results.json`
+   and per-model `ci_artifacts/hil/hil_results_<model>.json` contracts for
+   Stage 5.
 7. Child `render_results` renders the HTML dashboard and optionally uploads it.
 
 ## Trust Model
@@ -192,14 +200,22 @@ GitLab instance supports that.
 
 ## HIL results and power provenance
 
-Stage 4 retains only `ci_artifacts/hil/hil_results.json` as a GitLab artifact
-for two days. Each schema-v1 model entry contains correctness, latency in
+Stage 4 retains the merged `ci_artifacts/hil/hil_results.json` and per-model
+`ci_artifacts/hil/hil_results_<model>.json` files as GitLab artifacts for two
+days. Each schema-v1 model entry contains correctness, latency in
 microseconds, sustained inference/pixel throughput, power status, and
 sensor/harness provenance. Stage 5 exposes accepted measured power under
 `hil_measured_*_power_w` fields. Vivado synthesis estimates remain in the
 separate unprefixed `power_total_w`, `power_dynamic_w`, and `power_static_w`
 fields; they are never used as measured HIL power or as the denominator of a
 measured efficiency value.
+
+The legacy `pixels_per_image`, `pixels_per_second`, and efficiency field names
+currently describe generalized input-element throughput, as made explicit by
+`pixel_semantics: input_elements_per_inference`. A dense input shaped
+`[None, 13]` therefore reports 13 input elements per inference; an image input
+`H x W x C` reports `H*W*C`. These fields do not currently mean spatial-only
+`H*W` pixels.
 
 The CERN `edge-spaice/deployment-scripts` source is retained as a recognizable
 vendored snapshot at revision
@@ -211,6 +227,12 @@ instead, the pinned `power_monitor_og.c` is compiled with `gcc` inside each
 temporary board workspace. The adapter runs that monitor, writes CERN monotonic
 markers, and directly invokes the pinned synchronized analyzer. The generic
 Linux hwmon implementation remains diagnostic fallback only.
+
+The primary CERN analyzer requires `matplotlib>=3.3` in the board-side Python
+environment, as declared by the vendored harness requirements. CI does not
+install it on the board. If it is unavailable, HIL falls back to generic Linux
+hwmon and records the selected provider, primary-provider error, and fallback
+provenance in the HIL JSON.
 
 The historical CERN summary actually uses the monitor's logged `Total Power`
 column (PS+PL+MGT) as its watts and pixels/s/W denominator; the pinned analyzer
@@ -225,11 +247,10 @@ The vendored snapshot preserves origin and hashes but does not claim permission;
 maintainers must confirm redistribution, attribution, and binary policy before
 release or merge.
 
-Real-board acceptance is still pending. Unit and mocked-orchestration tests do
-not prove SSH reachability, the selected interpreter's PYNQ installation,
-normal-user overlay/DMA permissions, actual hwmon rail availability or
-coverage, or numerical/timing behavior on the physical ZCU102. Those checks
-must be completed by a controlled one-model hardware smoke test.
+The ZCU102 path has completed a real-board validation run, including normal-user
+PYNQ import and accelerator execution. Unit and mocked-orchestration tests do
+not prove future SSH reachability, board availability, actual hwmon rail
+availability or coverage, or behavior for models not included in that run.
 
 ## Generating Demo Models
 

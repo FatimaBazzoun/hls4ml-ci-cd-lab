@@ -213,6 +213,11 @@ class VitisContinuationTests(unittest.TestCase):
 
             def record(command, cwd, task):
                 calls.append((command, cwd, task))
+                if command == ["./link_system.sh"]:
+                    (output / "export/system.bit").write_bytes(b"bitstream")
+                    (output / "export/system.hwh").write_text(
+                        "hwh fixture\n", encoding="utf-8"
+                    )
 
             previous = Path.cwd()
             os.chdir(root)

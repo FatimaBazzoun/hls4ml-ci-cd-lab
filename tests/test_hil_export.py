@@ -102,15 +102,30 @@ class HilExportTests(unittest.TestCase):
                     (output / "tb_data" / name).read_bytes(),
                 )
 
-    def test_missing_preexisting_hardware_file_is_detected_by_handoff_validation(self) -> None:
-        for name in ("system.bit", "system.hwh", "axi_stream_driver.py"):
+    def test_missing_hardware_file_fails_finalization(self) -> None:
+        for name in ("system.bit", "system.hwh"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 output = self.make_project(Path(directory))
                 (output / "export" / name).unlink()
-                self.finalize(output)
-                validation = validate_handoff(output / "export", "demo")
-                self.assertFalse(validation.ok)
-                self.assertEqual(validation.missing_files, [name])
+                with self.assertRaisesRegex(RuntimeError, f"not found:.*{name}"):
+                    self.finalize(output)
+
+    def test_empty_hardware_file_fails_finalization(self) -> None:
+        for name in ("system.bit", "system.hwh"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                output = self.make_project(Path(directory))
+                (output / "export" / name).write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, f"empty:.*{name}"):
+                    self.finalize(output)
+
+    def test_missing_driver_remains_detected_by_handoff_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = self.make_project(Path(directory))
+            (output / "export/axi_stream_driver.py").unlink()
+            self.finalize(output)
+            validation = validate_handoff(output / "export", "demo")
+            self.assertFalse(validation.ok)
+            self.assertEqual(validation.missing_files, ["axi_stream_driver.py"])
 
     def test_missing_testbench_vector_fails_finalization(self) -> None:
         for name in (
@@ -131,7 +146,7 @@ class HilExportTests(unittest.TestCase):
             for path in (output / "export").iterdir():
                 path.unlink()
             (output / "export").rmdir()
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaisesRegex(RuntimeError, "system.bit"):
                 self.finalize(output)
 
 

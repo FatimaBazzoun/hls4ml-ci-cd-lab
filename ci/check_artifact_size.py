@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail the cosim_<model> job if its curated artifact exceeds its size budget.
+"""Check staged artifact sizes without changing what GitLab uploads.
 
 Sums the same COSIM_ARTIFACT_KEEP_GLOBS that generate_child_pipeline.py
 turns into the job's `artifacts:paths`, so a Vitis scratch tree silently
@@ -10,11 +10,16 @@ the way the original 245 MB artifact did.
 The budget itself (COSIM_ARTIFACT_SIZE_BUDGET_MB) is set by
 generate_child_pipeline.py from the COSIM_ARTIFACT_MAX_MB environment
 variable, defaulting to 75 MB when unset.
+
+The FIFO job uses ``--recursive --warn-only`` to measure its complete result
+directory against ``FIFO_ARTIFACT_WARN_MB`` (2048 MB by default). That mode is
+diagnostic only and always succeeds when the threshold is exceeded.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -29,6 +34,8 @@ from ci.generate_child_pipeline import (  # noqa: E402
     COSIM_ARTIFACT_KEEP_GLOBS,
     COSIM_ARTIFACT_SIZE_BUDGET_MB,
 )
+
+FIFO_ARTIFACT_WARNING_MB = int(os.environ.get("FIFO_ARTIFACT_WARN_MB", "2048"))
 
 
 def curated_artifact_files(project_dir: Path) -> dict[Path, int]:
@@ -52,6 +59,15 @@ def curated_artifact_size_bytes(project_dir: Path) -> int:
     return sum(curated_artifact_files(project_dir).values())
 
 
+def recursive_artifact_files(directory: Path) -> dict[Path, int]:
+    """Map every regular file below ``directory`` to its size in bytes."""
+    return {
+        path.resolve(): path.stat().st_size
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -60,21 +76,48 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="hls4ml_project_<model>_unified directory to measure.",
     )
+    parser.add_argument(
+        "--recursive",
+        action="store_true",
+        help="Measure every file recursively instead of the COSIM keep-list.",
+    )
+    parser.add_argument(
+        "--warn-only",
+        action="store_true",
+        help="Print a warning instead of failing when the threshold is exceeded.",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    files = curated_artifact_files(args.project_dir)
+    files = (
+        recursive_artifact_files(args.project_dir)
+        if args.recursive
+        else curated_artifact_files(args.project_dir)
+    )
+    budget_mb = (
+        FIFO_ARTIFACT_WARNING_MB
+        if args.warn_only
+        else COSIM_ARTIFACT_SIZE_BUDGET_MB
+    )
+    artifact_label = "recursive FIFO" if args.recursive else "cosim"
     size_mb = sum(files.values()) / (1024 * 1024)
     print(
-        f"cosim artifact size (uncompressed): {size_mb:.1f} MB "
-        f"(budget {COSIM_ARTIFACT_SIZE_BUDGET_MB} MB uncompressed)"
+        f"{artifact_label} artifact size (uncompressed): {size_mb:.1f} MB "
+        f"({'warning threshold' if args.warn_only else 'budget'} "
+        f"{budget_mb} MB uncompressed)"
     )
-    if size_mb > COSIM_ARTIFACT_SIZE_BUDGET_MB:
+    if size_mb > budget_mb:
+        if args.warn_only:
+            print(
+                f"WARNING: {artifact_label} artifact exceeds the {budget_mb} MB "
+                "uncompressed warning threshold; upload will continue."
+            )
+            return 0
         print(
             f"FAIL: cosim_<model> artifact exceeded "
-            f"{COSIM_ARTIFACT_SIZE_BUDGET_MB} MB uncompressed budget "
+            f"{budget_mb} MB uncompressed budget "
             f"(GitLab's compressed upload will be smaller - this checks "
             f"on-disk bytes, not the zip it ships)"
         )

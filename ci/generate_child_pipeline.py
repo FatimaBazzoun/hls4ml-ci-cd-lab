@@ -308,6 +308,10 @@ def main() -> None:
             "\\( -name '.Xil' -o -name 'xsim.dir' -o -name tmp.cache \\) "
             "-prune -exec rm -rf -- {} +"
         )
+        lines.append(
+            "    - python3 ../../ci/check_artifact_size.py "
+            "--project-dir . --recursive --warn-only"
+        )
         lines.append("  artifacts:")
         lines.append("    when: always")
         lines.append("    expire_in: 2 days")

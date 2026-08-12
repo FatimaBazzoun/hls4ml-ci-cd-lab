@@ -78,6 +78,48 @@ class ArtifactSizeTests(unittest.TestCase):
             ):
                 self.assertEqual(main(), 1)
 
+    def test_warn_only_passes_over_recursive_threshold(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write(root / "large/scratch.bin", 100)
+            captured = io.StringIO()
+            with mock.patch(
+                "sys.argv",
+                [
+                    "check_artifact_size.py",
+                    "--project-dir",
+                    str(root),
+                    "--recursive",
+                    "--warn-only",
+                ],
+            ), mock.patch(
+                "ci.check_artifact_size.FIFO_ARTIFACT_WARNING_MB", 0
+            ), redirect_stdout(captured):
+                self.assertEqual(main(), 0)
+            self.assertIn("WARNING:", captured.getvalue())
+            self.assertIn("upload will continue", captured.getvalue())
+
+    def test_warn_only_reports_recursive_size_under_threshold(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write(root / "small/artifact.bin", 100)
+            captured = io.StringIO()
+            with mock.patch(
+                "sys.argv",
+                [
+                    "check_artifact_size.py",
+                    "--project-dir",
+                    str(root),
+                    "--recursive",
+                    "--warn-only",
+                ],
+            ), mock.patch(
+                "ci.check_artifact_size.FIFO_ARTIFACT_WARNING_MB", 1
+            ), redirect_stdout(captured):
+                self.assertEqual(main(), 0)
+            self.assertIn("recursive FIFO artifact size", captured.getvalue())
+            self.assertNotIn("WARNING:", captured.getvalue())
+
     def test_failure_output_names_the_largest_offenders(self) -> None:
         # GitLab doesn't upload artifacts from a failed job (artifacts:when
         # defaults to on_success), so this log is the only diagnostic a

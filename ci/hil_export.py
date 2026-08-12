@@ -73,6 +73,16 @@ def finalize_hil_export(output_dir: Path, model: str, top: str) -> None:
     """
     export_dir = output_dir / "export"
     tb_data = output_dir / "tb_data"
+    for filename in ("system.bit", "system.hwh"):
+        hardware_file = export_dir / filename
+        if not hardware_file.is_file():
+            raise RuntimeError(
+                f"Required implemented HIL hardware file not found: {hardware_file}"
+            )
+        if hardware_file.stat().st_size == 0:
+            raise RuntimeError(
+                f"Required implemented HIL hardware file is empty: {hardware_file}"
+            )
     for filename in (
         "tb_input_features.dat",
         "tb_output_predictions.dat",
