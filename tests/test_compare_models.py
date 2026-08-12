@@ -26,7 +26,7 @@ class CompareModelsAvailabilityTests(unittest.TestCase):
             )
         return model_dir
 
-    def run_compare(self, root: Path) -> list[dict]:
+    def run_compare(self, root: Path) -> tuple[int, list[dict]]:
         previous = Path.cwd()
         os.chdir(root)
         try:
@@ -35,12 +35,13 @@ class CompareModelsAvailabilityTests(unittest.TestCase):
             ), mock.patch.object(
                 compare_models, "parse_timing_summary", return_value={"wns_ns": "0.1"}
             ):
-                compare_models.main()
-            return json.loads(
+                status = compare_models.main()
+            rows = json.loads(
                 (root / "ci_artifacts/model_comparison.json").read_text(
                     encoding="utf-8"
                 )
             )
+            return status, rows
         finally:
             os.chdir(previous)
 
@@ -50,8 +51,9 @@ class CompareModelsAvailabilityTests(unittest.TestCase):
             self.make_model(root, "model_a")
             self.make_model(root, "model_b")
 
-            rows = self.run_compare(root)
+            status, rows = self.run_compare(root)
 
+        self.assertEqual(status, 0)
         self.assertEqual([row["model"] for row in rows], ["model_a", "model_b"])
 
     def test_incomplete_model_does_not_block_complete_models(self) -> None:
@@ -60,17 +62,26 @@ class CompareModelsAvailabilityTests(unittest.TestCase):
             self.make_model(root, "complete")
             self.make_model(root, "incomplete", complete=False)
 
-            rows = self.run_compare(root)
+            status, rows = self.run_compare(root)
 
+        self.assertEqual(status, 0)
         self.assertEqual([row["model"] for row in rows], ["complete"])
 
-    def test_no_complete_models_writes_valid_empty_result(self) -> None:
+    def test_no_complete_models_writes_empty_result_and_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.make_model(root, "incomplete", complete=False)
 
-            rows = self.run_compare(root)
+            status, rows = self.run_compare(root)
 
+        self.assertEqual(status, 1)
+        self.assertEqual(rows, [])
+
+    def test_no_model_artifacts_writes_empty_result_and_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            status, rows = self.run_compare(Path(directory))
+
+        self.assertEqual(status, 1)
         self.assertEqual(rows, [])
 
 

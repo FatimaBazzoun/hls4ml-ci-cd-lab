@@ -136,6 +136,7 @@ def main() -> None:
             "  - fifo_opt",
             "  - cosim",
             "  - implementation",
+            "  - terminal",
             "  - compare",
             "  - hil",
             "  - results",
@@ -144,6 +145,7 @@ def main() -> None:
     )
 
     all_implementation_jobs: list[str] = []
+    all_terminal_jobs: list[str] = []
 
     for model_path in models:
         model_stub = Path(model_path).stem
@@ -153,7 +155,9 @@ def main() -> None:
         fifo_opt_job = f"fifo_opt_{model_slug}"
         cosim_job = f"cosim_{model_slug}"
         implementation_job = f"implementation_{model_slug}"
+        terminal_job = f"model_terminal_{model_slug}"
         all_implementation_jobs.append(implementation_job)
+        all_terminal_jobs.append(terminal_job)
         model_filename = Path(model_path).name
         project_dir = f"hls4ml_project_{model_stub}_unified"
         project_name = derive_project_name(model_stub)
@@ -442,6 +446,24 @@ def main() -> None:
         lines.append(f"      - results/{model_stub}/reports/{model_stub}_impl_report.json")
         lines.append("")
 
+        lines.append(f"{terminal_job}:")
+        lines.append("  stage: terminal")
+        lines.append(f"  image: {VITIS_IMAGE}")
+        lines.append("  tags:")
+        lines.append("    - ${HLS4ML_RUNNER_TAG}")
+        lines.append("  when: always")
+        lines.append("  needs:")
+        chain_jobs = [csim_job, csynth_job, fifo_opt_job]
+        if not skip_cosim:
+            chain_jobs.append(cosim_job)
+        chain_jobs.append(implementation_job)
+        for chain_job in chain_jobs:
+            lines.append(f"    - job: {chain_job}")
+            lines.append("      artifacts: false")
+        lines.append("  script:")
+        lines.append(f"    - echo 'Model chain {model_stub} is terminal.'")
+        lines.append("")
+
     lines.extend(
         [
             "compare_models:",
@@ -453,6 +475,9 @@ def main() -> None:
             "  needs:",
         ]
     )
+    for job in all_terminal_jobs:
+        lines.append("    - job: " + job)
+        lines.append("      artifacts: false")
     for job in all_implementation_jobs:
         lines.append("    - job: " + job)
         lines.append("      optional: true")

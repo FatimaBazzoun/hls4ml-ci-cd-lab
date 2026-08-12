@@ -93,7 +93,7 @@ def report_paths(model_dir: Path) -> dict[str, Path | None]:
     }
 
 
-def main() -> None:
+def main() -> int:
     """Collect completed model runs and write ``model_comparison.json``."""
     base = Path("results")
     model_dirs = sorted(
@@ -189,12 +189,19 @@ def main() -> None:
         json.dump(rows, file, indent=2)
 
     if not model_dirs:
-        print("No model directories found under results/. Wrote empty comparison JSON.")
+        print(
+            "ERROR: No model directories found under results/ after all model "
+            "chains became terminal. Wrote empty comparison JSON."
+        )
     elif not rows:
-        print("No completed model runs found. Wrote empty comparison JSON.")
+        print(
+            "ERROR: No completed model runs found after all model chains became "
+            "terminal. Wrote empty comparison JSON."
+        )
 
     print(f"Wrote {json_path}")
+    return 0 if rows else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
