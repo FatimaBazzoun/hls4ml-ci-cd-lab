@@ -118,6 +118,7 @@ class FifoOptStageTests(unittest.TestCase):
         calls: list[tuple],
         *,
         command_error: Exception | None = None,
+        expected_depth: int = 100_000,
     ) -> int:
         previous = Path.cwd()
         os.chdir(root)
@@ -147,7 +148,7 @@ class FifoOptStageTests(unittest.TestCase):
             ) as save_graph:
                 result = fifo_opt_stage.optimize_fifos_after_synth()
             optimizer.return_value.configure.assert_called_once_with(
-                profiling_fifo_depth=100_000
+                profiling_fifo_depth=expected_depth
             )
             save_graph.assert_called_once()
             return result
@@ -190,6 +191,18 @@ class FifoOptStageTests(unittest.TestCase):
             self.assertNotIn("top", build_metadata.load_build_metadata(
                 root / "stage1_artifacts/build_metadata.json"
             ))
+
+    def test_profiling_depth_override_only_changes_temporary_profile_depth(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, _, _ = self.make_handoff(root)
+            calls: list[tuple] = []
+            graph = FakeModelGraph(output, calls)
+            with mock.patch.dict(os.environ, {"PROFILING_FIFO_DEPTH": "2048"}):
+                self.assertEqual(
+                    self.run_stage(root, graph, calls, expected_depth=2048), 0
+                )
+            self.assertEqual(json.loads((output / "fifo_depth.json").read_text()), {"layer_out": 9})
 
     def test_fifo_sizing_true_fails_before_resynthesis(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

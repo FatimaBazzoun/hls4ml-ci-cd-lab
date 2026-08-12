@@ -53,6 +53,32 @@ class PipelineGenerationTests(unittest.TestCase):
         for name in names:
             self.assertEqual(forwarded[name], f"${name}")
 
+    def test_test_models_default_and_explicit_selection(self) -> None:
+        root_pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
+        shell_block = root_pipeline["check"]["script"][1].splitlines()
+        start = shell_block.index("python3 - <<'PY'") + 1
+        end = shell_block.index("PY", start)
+        selection_script = "\n".join(shell_block[start:end])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "models").mkdir()
+            for name in ("b.keras", "a.h5", "ignored.txt"):
+                (root / "models" / name).write_text("fixture", encoding="utf-8")
+            (root / "ci_artifacts").mkdir()
+            default_env = {key: value for key, value in os.environ.items() if key != "TEST_MODELS"}
+            subprocess.run(
+                ["python3", "-c", selection_script], cwd=root, check=True,
+                env=default_env,
+            )
+            selected = (root / "ci_artifacts/models_to_test.txt").read_text().splitlines()
+            self.assertEqual(selected, ["models/a.h5", "models/b.keras"])
+            subprocess.run(
+                ["python3", "-c", selection_script], cwd=root, check=True,
+                env={**os.environ, "TEST_MODELS": "b.keras,a.h5"},
+            )
+            selected = (root / "ci_artifacts/models_to_test.txt").read_text().splitlines()
+            self.assertEqual(selected, ["models/b.keras", "models/a.h5"])
+
     def test_skip_hil_uses_gitlab_rule_and_keeps_dashboard(self) -> None:
         _, pipeline = self.generate(["models/demo.h5"], {"SKIP_HIL": "true"})
         self.assertEqual(pipeline["hil_run"]["rules"], [{"when": "never"}])

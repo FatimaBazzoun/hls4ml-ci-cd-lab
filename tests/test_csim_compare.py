@@ -560,7 +560,7 @@ class CsimComparisonTests(unittest.TestCase):
             Path(__file__).resolve().parents[1] / "ci/fifo_opt_stage.py"
         ).read_text(encoding="utf-8")
         self.assertIn('FIFO_FLOW = "vitisunified:fifo_depth_optimization"', fifo_source)
-        self.assertIn("profiling_fifo_depth=100_000", fifo_source)
+        self.assertIn("profiling_fifo_depth=profiling_fifo_depth()", fifo_source)
         conversion = source[source.index("def main()") :]
         self.assertNotIn('config["Flows"]', conversion)
         fifo_function = fifo_source[
@@ -747,6 +747,19 @@ class CsimComparisonTests(unittest.TestCase):
                 "Strategy": "Latency",
             },
         )
+
+    def test_reuse_factor_override_is_applied_by_stage1_configuration(self) -> None:
+        model = SimpleNamespace(
+            name="demo_8_bit",
+            layers=[SimpleNamespace(name="output")],
+        )
+        config = {
+            "Model": {},
+            "LayerName": {"output": {"Precision": {"result": "auto", "accum": "auto"}}},
+        }
+        with mock.patch.dict("os.environ", {"REUSE_FACTOR": "7"}):
+            hls4ml_build.configure_common(config, model)
+        self.assertEqual(config["Model"]["ReuseFactor"], 7)
 
     def test_common_precision_discovers_all_convolution_and_pooling_names(self) -> None:
         class QConv2DBatchnorm:
