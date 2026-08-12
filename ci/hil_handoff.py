@@ -5,7 +5,7 @@ Runs CI-side (the GitLab runner, not the board), so it deliberately avoids
 importing numpy/hls4ml: it only needs to prove the files a per-model HIL run
 depends on actually exist, agree with each other, and agree with
 ``hil_manifest.json`` - the same self-contained ``export/`` directory
-``finalize_hil_export()`` in ``hls4ml_build.py`` assembles at implementation
+``finalize_hil_export()`` called by ``ci/implement_stage.py`` assembles at implementation
 time (system.bit, system.hwh, axi_stream_driver.py, tb_input_features.dat,
 tb_output_predictions.dat, hil_manifest.json).
 """

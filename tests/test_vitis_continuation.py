@@ -17,6 +17,7 @@ from ci import (
     csynth_stage,
     fifo_opt_stage,
     hil_export,
+    implement_stage,
     vitis_tools,
 )
 
@@ -60,8 +61,8 @@ class VitisContinuationTests(unittest.TestCase):
         report.parent.mkdir(parents=True)
         report.write_text("<profile/>\n", encoding="utf-8")
         # Packaged by cosim_<model>'s "vitis-run --package" step; link_system.sh
-        # references it by a relative path (see hls4ml_build.py's
-        # implement_after_cosim()) and doesn't regenerate it.
+        # references it by a relative path (see ci/implement_stage.py) and
+        # doesn't regenerate it.
         (hls_exec / f"{top}.xo").write_bytes(b"xo")
         config = "\n".join(
             [
@@ -219,10 +220,10 @@ class VitisContinuationTests(unittest.TestCase):
                 with mock.patch.object(cosim_stage, "require_tool"), mock.patch.object(
                     cosim_stage, "run_command", side_effect=record
                 ), mock.patch.object(
-                    hls4ml_build, "run_command", side_effect=record
+                    implement_stage, "run_command", side_effect=record
                 ):
                     self.assertEqual(cosim_stage.package_and_cosim_after_synth(), 0)
-                    self.assertEqual(hls4ml_build.implement_after_cosim(), 0)
+                    self.assertEqual(implement_stage.implement_after_cosim(), 0)
             finally:
                 os.chdir(previous)
 

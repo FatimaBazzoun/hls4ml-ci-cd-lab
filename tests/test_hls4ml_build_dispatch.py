@@ -35,36 +35,10 @@ with patch.dict(sys.modules, _STUB_MODULES):
     import hls4ml_build
 
 
-class RestoreModeDispatchTests(unittest.TestCase):
+class RootBuildDispatchTests(unittest.TestCase):
     def parse(self, argv: list[str]):
         with patch.object(sys, "argv", ["hls4ml_build.py", *argv]):
             return hls4ml_build.parse_args()
-
-    def test_implement_after_cosim_flag_parses(self) -> None:
-        args = self.parse(["--implement-after-cosim"])
-        self.assertTrue(args.implement_after_cosim)
-
-    def test_implement_after_cosim_dispatches_to_its_own_function(self) -> None:
-        with patch.object(
-            hls4ml_build, "implement_after_cosim", return_value=0
-        ) as mock_fn, patch.object(
-            sys, "argv", ["hls4ml_build.py", "--implement-after-cosim"]
-        ):
-            rc = hls4ml_build.main()
-        mock_fn.assert_called_once_with()
-        self.assertEqual(rc, 0)
-
-    def test_new_flag_combined_with_model_is_rejected(self) -> None:
-        with patch.object(
-            sys,
-            "argv",
-            ["hls4ml_build.py", "--implement-after-cosim", "--model", "foo.h5"],
-        ):
-            with self.assertRaises(SystemExit) as ctx:
-                hls4ml_build.main()
-        self.assertIn(
-            "Restore-only modes cannot be combined", str(ctx.exception)
-        )
 
     def test_removed_legacy_flags_are_rejected(self) -> None:
         for flag in (
@@ -76,6 +50,7 @@ class RestoreModeDispatchTests(unittest.TestCase):
             "--csynth-from-csim",
             "--fifo-opt-after-synth",
             "--package-cosim-after-synth",
+            "--implement-after-cosim",
         ):
             with self.subTest(flag=flag), patch.object(
                 sys, "argv", ["hls4ml_build.py", flag]

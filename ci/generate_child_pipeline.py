@@ -18,10 +18,10 @@ CSIM_CMD = (
 CSYNTH_CMD = "python3 -u ../../ci/csynth_stage.py"
 FIFO_OPT_CMD = "python3 -u ../../ci/fifo_opt_stage.py"
 PACKAGE_COSIM_CMD = "python3 -u ../../ci/cosim_stage.py"
-IMPLEMENTATION_CMD = "python3 -u ../../hls4ml_build.py --implement-after-cosim"
+IMPLEMENTATION_CMD = "python3 -u ../../ci/implement_stage.py"
 
 # What implementation_<model> actually restores from cosim_<model> (mirrors
-# validate_continuation_project()'s `required` list in hls4ml_build.py) plus
+# validate_continuation_project()'s `required` list in ci/project_restore.py) plus
 # the packaged kernel object link_system.sh needs. hls4ml's
 # VitisUnifiedWriter._get_xo_file_path() bakes {KERNEL_XO} into
 # link_system.sh as a path *relative to vitis_workspace/system_link/*

@@ -15,6 +15,7 @@ GENERATOR = REPO_ROOT / "ci/generate_child_pipeline.py"
 BUILD_SCRIPT = REPO_ROOT / "hls4ml_build.py"
 CSYNTH_SCRIPT = REPO_ROOT / "ci/csynth_stage.py"
 COSIM_SCRIPT = REPO_ROOT / "ci/cosim_stage.py"
+IMPLEMENT_SCRIPT = REPO_ROOT / "ci/implement_stage.py"
 ROOT_PIPELINE = REPO_ROOT / ".gitlab-ci.yml"
 
 
@@ -288,10 +289,8 @@ class PipelineGenerationTests(unittest.TestCase):
             cosim_script,
         )
         self.assertNotIn("hls4ml_build.py", cosim_script)
-        self.assertIn(
-            "python3 -u ../../hls4ml_build.py --implement-after-cosim",
-            implementation_script,
-        )
+        self.assertIn("python3 -u ../../ci/implement_stage.py", implementation_script)
+        self.assertNotIn("hls4ml_build.py", implementation_script)
 
         build_source = BUILD_SCRIPT.read_text(encoding="utf-8")
         for invariant in (
@@ -301,9 +300,12 @@ class PipelineGenerationTests(unittest.TestCase):
             '"fixed<20,8>"',
             'os.getenv("SOFTMAX_TABLE_SIZE", "16384")',
             '"vitis-run",\n                "--mode",\n                "hls",\n                "--csim"',
-            'run_command(["./link_system.sh"]',
         ):
             self.assertIn(invariant, build_source)
+        self.assertIn(
+            'run_command(["./link_system.sh"]',
+            IMPLEMENT_SCRIPT.read_text(encoding="utf-8"),
+        )
         cosim_source = COSIM_SCRIPT.read_text(encoding="utf-8")
         self.assertIn(
             '"vitis-run",\n            "--mode",\n            "hls",\n            "--package"',
@@ -541,7 +543,8 @@ class PipelineGenerationTests(unittest.TestCase):
         _, pipeline = self.generate(["models/example.h5"])
         job = pipeline["implementation_example"]
         command_text = "\n".join(job["script"])
-        self.assertIn("--implement-after-cosim", command_text)
+        self.assertIn("python3 -u ../../ci/implement_stage.py", command_text)
+        self.assertNotIn("hls4ml_build.py", command_text)
         self.assertNotIn("--synth", command_text)
         self.assertNotIn("--csim", command_text)
         self.assertNotIn("--package-cosim-after-synth", command_text)
@@ -717,7 +720,7 @@ class PipelineGenerationTests(unittest.TestCase):
         project = "results/example/hls4ml_project_example_unified"
         # Mirrors validate_continuation_project()'s required paths plus the
         # build_metadata.json load_build_metadata() reads - everything
-        # implement_after_cosim() needs to restore before it can run. The
+        # ci/implement_stage.py needs to restore before it can run. The
         # three hls_kernel_config*.cfg files are covered by "*.cfg" and
         # link_system.sh/.cfg by the "vitis_workspace/system_link/" directory
         # entry (see COSIM_ARTIFACT_KEEP_GLOBS).

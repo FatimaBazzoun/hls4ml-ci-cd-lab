@@ -11,30 +11,17 @@ import numpy as np
 from hls4ml.utils.config import config_from_keras_model
 from qkeras.utils import load_qmodel
 
-from ci.build_metadata import (
-    load_build_metadata,
-    verify_report_fingerprint,
-    write_csim_metadata,
-)
+from ci.build_metadata import write_csim_metadata
 from ci.csim_compare import compare_files, parse_tolerance
-from ci.hil_export import finalize_hil_export
 from ci.model_graph import MODEL_GRAPH_FILE, save_model_graph
 from ci.project_naming import derive_project_name
-from ci.project_restore import (
-    relocate_text_file,
-    validate_continuation_project,
-)
 from ci.testbench_data import (
     load_testbench_data,
     prepare_stage1_datasets,
     use_validation_testbench_data,
     validate_testbench_data,
 )
-from ci.vitis_tools import (
-    generated_top,
-    require_tool,
-    run_command,
-)
+from ci.vitis_tools import require_tool, run_command
 
 
 def configure_common(config: dict, model) -> None:
@@ -125,14 +112,6 @@ def parse_args() -> argparse.Namespace:
         help="Run C simulation and compare against the reference model",
     )
 
-    # Restore-only stages. Each stage consumes the verified artifact
-    # produced by the previous stage.
-    parser.add_argument(
-        "--implement-after-cosim",
-        action="store_true",
-        help="Implement and produce a bitstream for a cosim-verified project",
-    )
-
     # Hardware/platform configuration.
     parser.add_argument(
         "--xpfm-path",
@@ -163,113 +142,9 @@ def stage1_tolerances(args: argparse.Namespace) -> tuple[float, float]:
     return atol, rtol
 
 
-def implement_after_cosim() -> int:
-    """Implement and produce a bitstream for a cosim-verified project.
-
-    Restores the project the same way every other continuation stage
-    does (relocate_text_file() + validate_continuation_project()), then
-    re-verifies the csynth-report fingerprint that ci/cosim_stage.py
-    stamped into build_metadata.json before running link_system.sh, which
-    is a single v++ -l invocation doing synthesis, implementation, place
-    and route, and bitstream generation internally - there is no separate
-    bitstream step to split out further. Finishes by calling
-    finalize_hil_export() so export/ is a complete, self-contained Stage 4
-    handoff rather than just the bitstream and driver.
-    """
-    run_dir = Path.cwd().resolve()
-    metadata_path = run_dir / "stage1_artifacts/build_metadata.json"
-    metadata = load_build_metadata(metadata_path)
-    old_output_dir = Path(str(metadata["output_dir"]))
-    model = str(metadata["model"])
-    project_name = str(metadata["project_name"])
-    output_dir = (run_dir / f"hls4ml_project_{model}_unified").resolve()
-
-    if not output_dir.exists():
-        raise FileNotFoundError(f"Restored Stage 1 output directory not found: {output_dir}")
-
-    generated_files = [
-        output_dir / "hls_kernel_config.cfg",
-        output_dir / "hls_kernel_config_csim.cfg",
-        output_dir / "hls_kernel_config_cosim.cfg",
-        output_dir / f"vitis_workspace/{project_name}/vitis-comp.json",
-    ]
-    for path in generated_files:
-        relocate_text_file(path, old_output_dir, output_dir)
-
-    _, hls_exec_dir, linker_dir = validate_continuation_project(
-        output_dir, project_name
-    )
-
-    # The current generated top is needed locally to identify the packaged
-    # kernel object and to describe the generated IP in the HIL manifest.
-    top = generated_top(output_dir / "hls_kernel_config_csim.cfg")
-
-    # link_system.sh references this .xo via a path relative to linker_dir
-    # (see the COSIM_ARTIFACT_KEEP_GLOBS comment in generate_child_pipeline.py
-    # for why), baked in by hls4ml at cosim_<model> package time - it is not
-    # regenerated here. Check it explicitly so a scoping mistake that drops
-    # it fails with a clear cause instead of an opaque v++ "file not found"
-    # deep inside link_system.sh's own output.
-    kernel_xo = hls_exec_dir / f"{top}.xo"
-    if not kernel_xo.exists():
-        raise FileNotFoundError(
-            f"Packaged kernel object not found: {kernel_xo}. "
-            "link_system.sh references this file by a path relative to "
-            "vitis_workspace/system_link/, produced by cosim_<model>'s "
-            "packaging step and expected to still be present here - check "
-            "that cosim_<model>'s artifact still carries "
-            "vitis_unified_project/*.xo alongside system_link/."
-        )
-
-    report = Path(str(metadata["csynth_report"]))
-    try:
-        report = output_dir / report.relative_to(old_output_dir)
-    except ValueError:
-        report = run_dir / "stage1_artifacts/reports" / report.name
-    if not report.exists():
-        raise FileNotFoundError(f"Preserved C-synthesis report not found: {report}")
-
-    expected_sha256 = str(metadata["csynth_report_sha256"])
-    expected_mtime_ns = int(metadata["csynth_report_mtime_ns"])
-    verify_report_fingerprint(
-        report, expected_sha256, expected_mtime_ns, "STAGE3_BEFORE_IMPLEMENTATION"
-    )
-
-    print("STAGE2_IMPLEMENTATION_START")
-    run_command(["./link_system.sh"], linker_dir, "implementation and bitstream")
-    print("STAGE2_IMPLEMENTATION_COMPLETE")
-
-    finalize_hil_export(output_dir, model, top)
-    print("STAGE3_HIL_EXPORT_COMPLETE")
-    return 0
-
 def main() -> int:
     """Convert and optionally build one model with the Vitis Unified backend."""
     args = parse_args()
-
-    if args.implement_after_cosim:
-        if any(
-            (
-                args.model,
-                args.inputs,
-                args.csim_atol,
-                args.csim_rtol,
-                args.csim,
-            )
-        ):
-            raise SystemExit(
-                "Restore-only modes cannot be combined with model conversion or build flags."
-            )
-
-        try:
-            return implement_after_cosim()
-
-        except Exception as exc:
-            print(f"\nError: {exc}")
-            import traceback
-
-            traceback.print_exc()
-            return 1
 
     if not args.model:
         raise SystemExit("--model is required for the initial build stage.")

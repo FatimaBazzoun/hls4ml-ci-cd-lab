@@ -85,7 +85,7 @@ def report_paths(model_dir: Path) -> dict[str, Path | None]:
         "hwh_file": export_dir / "system.hwh",
         # Stage 4 (HIL) validates and consumes these directly from
         # ci_artifacts/<model>/ - see ci/hil_handoff.py and
-        # finalize_hil_export() in hls4ml_build.py, which is what actually
+        # finalize_hil_export() in ci/implement_stage.py, which is what actually
         # assembles this self-contained export/ directory.
         "hil_manifest": export_dir / "hil_manifest.json",
         "tb_input_features": export_dir / "tb_input_features.dat",
