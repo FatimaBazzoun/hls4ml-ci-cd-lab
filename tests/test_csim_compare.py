@@ -341,7 +341,9 @@ class CsimComparisonTests(unittest.TestCase):
                     "--csim-rtol",
                     "0.0",
                 ]
-                with mock.patch("sys.argv", argv), mock.patch.object(
+                with mock.patch.dict(
+                    "os.environ", {"CLOCK_PERIOD_NS": "3.5", "TARGET_BOARD": "zcu102"}
+                ), mock.patch("sys.argv", argv), mock.patch.object(
                     hls4ml_build, "load_qmodel", return_value=FakeKerasModel()
                 ), mock.patch.object(
                     hls4ml_build, "config_from_keras_model", return_value={"Model": {}, "LayerName": {}}
@@ -373,6 +375,8 @@ class CsimComparisonTests(unittest.TestCase):
                 Path(conversion_kwargs["input_data_tb"]).name,
                 "fifo_profile_inputs.npy",
             )
+            self.assertEqual(conversion_kwargs["clock_period"], "3.5ns")
+            self.assertEqual(conversion_kwargs["board"], "zcu102")
             self.assertEqual(
                 Path(conversion_kwargs["output_data_tb"]).name,
                 "fifo_profile_predictions.npy",
