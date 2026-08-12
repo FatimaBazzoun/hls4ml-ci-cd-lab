@@ -196,6 +196,10 @@ class PipelineGenerationTests(unittest.TestCase):
             self.assertEqual(cosim["artifacts"]["expire_in"], "2 days")
             self.assertEqual(implementation["artifacts"]["expire_in"], "2 days")
             self.assertEqual(
+                terminal["artifacts"]["paths"],
+                implementation["artifacts"]["paths"],
+            )
+            self.assertEqual(
                 csim["needs"],
                 [
                     {
@@ -749,12 +753,10 @@ class PipelineGenerationTests(unittest.TestCase):
         self.assertIn("hil_run", pipeline)
         self.assertIn("render_results", pipeline)
         self.assertEqual(
-            pipeline["compare_models"]["needs"],
-            [
-                {"job": "model_terminal_example", "artifacts": False},
-                {"job": "implementation_example", "optional": True},
-            ],
+            pipeline["compare_models"]["dependencies"],
+            ["model_terminal_example"],
         )
+        self.assertNotIn("needs", pipeline["compare_models"])
         self.assertEqual(pipeline["compare_models"]["when"], "always")
         self.assertEqual(
             pipeline["hil_run"]["script"], ["python3 ci/hil_run.py"]
@@ -780,60 +782,47 @@ class PipelineGenerationTests(unittest.TestCase):
 
         self.assertEqual(job["stage"], "compare")
         self.assertEqual(job["when"], "always")
+        self.assertNotIn("needs", job)
         self.assertEqual(
-            job["needs"],
+            job["dependencies"],
             [
-                {"job": "model_terminal_model_a", "artifacts": False},
-                {"job": "model_terminal_model_b", "artifacts": False},
-                {"job": "model_terminal_model_c", "artifacts": False},
-                {"job": "implementation_model_a", "optional": True},
-                {"job": "implementation_model_b", "optional": True},
-                {"job": "implementation_model_c", "optional": True},
+                "model_terminal_model_a",
+                "model_terminal_model_b",
+                "model_terminal_model_c",
             ],
+        )
+        self.assertLess(
+            pipeline["stages"].index("terminal"),
+            pipeline["stages"].index("compare"),
         )
         for model in ("model_a", "model_b", "model_c"):
             terminal = pipeline[f"model_terminal_{model}"]
             self.assertEqual(terminal["when"], "always")
             self.assertEqual(
-                [need["job"] for need in terminal["needs"]],
-                [
-                    f"csim_{model}",
-                    f"csynth_{model}",
-                    f"fifo_opt_{model}",
-                    f"cosim_{model}",
-                    f"implementation_{model}",
-                ],
+                terminal["needs"],
+                [{"job": f"implementation_{model}", "artifacts": True}],
             )
-            self.assertTrue(
-                all(need["artifacts"] is False for need in terminal["needs"])
+            self.assertEqual(terminal["artifacts"]["when"], "always")
+            self.assertIn(
+                f"results/{model}/hls4ml_project_{model}_unified/final_reports/",
+                terminal["artifacts"]["paths"],
             )
-        self.assertFalse(
-            any(
-                need["job"].startswith(("csim_", "csynth_", "fifo_opt_", "cosim_"))
-                for need in job["needs"]
-            )
-        )
         self.assertIn(
             "ci_artifacts/model_comparison.json", job["artifacts"]["paths"]
         )
 
-        terminal_barriers = {
-            need["job"]
-            for need in job["needs"]
-            if need["job"].startswith("model_terminal_")
-        }
-        self.assertFalse(
-            terminal_barriers
-            <= {"model_terminal_model_a"},
-            "one early model failure must not release comparison",
+        forbidden_prefixes = (
+            "csim_",
+            "csynth_",
+            "fifo_opt_",
+            "cosim_",
+            "implementation_",
         )
-        self.assertTrue(
-            terminal_barriers
-            <= {
-                "model_terminal_model_a",
-                "model_terminal_model_b",
-                "model_terminal_model_c",
-            }
+        self.assertFalse(
+            any(
+                dependency.startswith(forbidden_prefixes)
+                for dependency in job["dependencies"]
+            )
         )
 
     def test_skip_cosim_terminal_barrier_waits_for_implementation(self) -> None:
@@ -843,23 +832,15 @@ class PipelineGenerationTests(unittest.TestCase):
         )
 
         for model in ("model_a", "model_b"):
-            terminal_needs = [
-                need["job"] for need in pipeline[f"model_terminal_{model}"]["needs"]
-            ]
             self.assertEqual(
-                terminal_needs,
-                [
-                    f"csim_{model}",
-                    f"csynth_{model}",
-                    f"fifo_opt_{model}",
-                    f"implementation_{model}",
-                ],
+                pipeline[f"model_terminal_{model}"]["needs"],
+                [{"job": f"implementation_{model}", "artifacts": True}],
             )
-            self.assertNotIn(f"cosim_{model}", terminal_needs)
         self.assertEqual(
-            [need["job"] for need in pipeline["compare_models"]["needs"][:2]],
+            pipeline["compare_models"]["dependencies"],
             ["model_terminal_model_a", "model_terminal_model_b"],
         )
+        self.assertNotIn("needs", pipeline["compare_models"])
 
     def test_hil_job_serializes_access_to_named_board(self) -> None:
         _, pipeline = self.generate(["models/example.h5"])
