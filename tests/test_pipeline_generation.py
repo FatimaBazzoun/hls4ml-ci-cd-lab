@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 import re
 import shlex
+import os
 
 import yaml
 
@@ -20,7 +21,7 @@ ROOT_PIPELINE = REPO_ROOT / ".gitlab-ci.yml"
 
 
 class PipelineGenerationTests(unittest.TestCase):
-    def generate(self, models: list[str]) -> tuple[str, dict]:
+    def generate(self, models: list[str], env: dict[str, str] | None = None) -> tuple[str, dict]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             artifacts = root / "ci_artifacts"
@@ -34,11 +35,52 @@ class PipelineGenerationTests(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                env={**os.environ, **(env or {})},
             )
             text = (artifacts / "model-child-pipeline.yml").read_text(
                 encoding="utf-8"
             )
             return text, yaml.safe_load(text)
+
+    def test_issue8_variables_are_declared_and_forwarded(self) -> None:
+        pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))
+        names = {
+            "TEST_MODELS", "REUSE_FACTOR", "CLOCK_PERIOD_NS", "SKIP_COSIM",
+            "SKIP_HIL", "TARGET_BOARD", "PROFILING_FIFO_DEPTH",
+        }
+        self.assertTrue(names <= pipeline["variables"].keys())
+        forwarded = pipeline["run_model_pipeline"]["variables"]
+        for name in names:
+            self.assertEqual(forwarded[name], f"${name}")
+
+    def test_skip_hil_uses_gitlab_rule_and_keeps_dashboard(self) -> None:
+        _, pipeline = self.generate(["models/demo.h5"], {"SKIP_HIL": "true"})
+        self.assertEqual(pipeline["hil_run"]["rules"], [{"when": "never"}])
+        self.assertEqual(
+            pipeline["render_results"]["needs"],
+            [{"job": "compare_models", "artifacts": True}],
+        )
+
+    def test_skip_cosim_bypasses_only_cosim(self) -> None:
+        _, pipeline = self.generate(["models/demo.h5"], {"SKIP_COSIM": "true"})
+        self.assertEqual(pipeline["cosim_demo"]["rules"], [{"when": "never"}])
+        self.assertEqual(
+            pipeline["implementation_demo"]["needs"][-1],
+            {"job": "fifo_opt_demo", "artifacts": True},
+        )
+        self.assertIn("results/demo/", pipeline["fifo_opt_demo"]["artifacts"]["paths"])
+
+    def test_invalid_runtime_pipeline_values_fail_generation(self) -> None:
+        for env in ({"SKIP_HIL": "yes"}, {"SKIP_COSIM": "1"}, {"TARGET_BOARD": "other"}):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "ci_artifacts").mkdir()
+                (root / "ci_artifacts/models_to_test.txt").write_text("models/demo.h5\n")
+                result = subprocess.run(
+                    ["python3", str(GENERATOR)], cwd=root,
+                    env={**os.environ, **env}, capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
 
     def test_root_pipeline_has_no_model_name_length_precheck(self) -> None:
         pipeline = yaml.safe_load(ROOT_PIPELINE.read_text(encoding="utf-8"))

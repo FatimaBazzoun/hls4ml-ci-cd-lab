@@ -9,6 +9,7 @@ import re
 import shlex
 
 from project_naming import derive_project_name
+from runtime_config import boolean, target_board
 
 VITIS_IMAGE = "$VITIS_IMAGE"
 CSIM_CMD = (
@@ -116,6 +117,9 @@ def slug(value: str) -> str:
 
 def main() -> None:
     """Generate the child GitLab pipeline for selected models."""
+    target_board()
+    skip_cosim = boolean("SKIP_COSIM")
+    skip_hil = boolean("SKIP_HIL")
     models_file = Path("ci_artifacts/models_to_test.txt")
     out_file = Path("ci_artifacts/model-child-pipeline.yml")
 
@@ -325,6 +329,9 @@ def main() -> None:
         lines.append("  tags:")
         lines.append("    - ${HLS4ML_RUNNER_TAG}")
         lines.append("  allow_failure: true")
+        if skip_cosim:
+            lines.append("  rules:")
+            lines.append("    - when: never")
         lines.append("  needs:")
         lines.append("    - pipeline: $PARENT_PIPELINE_ID")
         lines.append("      job: check")
@@ -385,7 +392,7 @@ def main() -> None:
         lines.append("    - pipeline: $PARENT_PIPELINE_ID")
         lines.append("      job: check")
         lines.append("      artifacts: true")
-        lines.append(f"    - job: {cosim_job}")
+        lines.append(f"    - job: {fifo_opt_job if skip_cosim else cosim_job}")
         lines.append("      artifacts: true")
         lines.append("  script:")
         lines.append("    - set -euo pipefail")
@@ -531,6 +538,12 @@ def main() -> None:
             "",
         ]
     )
+    if skip_hil:
+        insert_at = lines.index("  resource_group: zcu102-${ZCU102_BOARD_ID}")
+        lines[insert_at:insert_at] = ["  rules:", "    - when: never"]
+        render_at = lines.index("render_results:")
+        hil_need_at = lines.index("    - job: hil_run", render_at)
+        del lines[hil_need_at : hil_need_at + 2]
 
     out_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Generated {out_file}")

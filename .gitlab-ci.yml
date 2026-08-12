@@ -8,6 +8,13 @@ variables:
   VITIS_IMAGE: "your-vitis-2023.2-image"
   MODELS_DIR: "models"
   TEST_MODELS: ""
+  # Empty preserves the current Stage-1 defaults where applicable.
+  REUSE_FACTOR: ""
+  CLOCK_PERIOD_NS: ""
+  PROFILING_FIFO_DEPTH: ""
+  TARGET_BOARD: "zcu102"
+  SKIP_COSIM: "false"
+  SKIP_HIL: "false"
   DASHBOARD_PUBLIC_BASE_URL: ""
   DASHBOARD_UPLOAD_BASE_URL: ""
 
@@ -120,3 +127,10 @@ run_model_pipeline:
       pipeline_variables: true
   variables:
     PARENT_PIPELINE_ID: $CI_PIPELINE_ID
+    TEST_MODELS: $TEST_MODELS
+    REUSE_FACTOR: $REUSE_FACTOR
+    CLOCK_PERIOD_NS: $CLOCK_PERIOD_NS
+    PROFILING_FIFO_DEPTH: $PROFILING_FIFO_DEPTH
+    TARGET_BOARD: $TARGET_BOARD
+    SKIP_COSIM: $SKIP_COSIM
+    SKIP_HIL: $SKIP_HIL

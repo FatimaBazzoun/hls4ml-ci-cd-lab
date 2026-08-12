@@ -27,6 +27,7 @@ HELPERS = {
     "report_parsers.py",
     "hil_handoff.py",
     "hil_ssh.py",
+    "runtime_config.py",
 }
 
 
