@@ -114,6 +114,26 @@ generate_model_pipeline:
 run_model_pipeline:
   inherit:
     variables:
+      - VITIS_IMAGE
+      - HLS4ML_RUNNER_TAG
+      - CSIM_ATOL
+      - CSIM_RTOL
+      - SOFTMAX_TABLE_SIZE
+      - FIFO_ARTIFACT_WARN_MB
+      - DASHBOARD_PUBLIC_BASE_URL
+      - DASHBOARD_UPLOAD_BASE_URL
+      - ZCU102_HOST
+      - ZCU102_USER
+      - ZCU102_SSH_KEY
+      - ZCU102_BOARD_ID
+      - ZCU102_REMOTE_PYTHON
+      - ZCU102_REMOTE_BASE
+      - HIL_WARMUP_ITERATIONS
+      - HIL_LATENCY_ITERATIONS
+      - HIL_THROUGHPUT_DURATION_S
+      - HIL_IDLE_WINDOW_S
+      - HIL_POWER_INTERVAL_S
+      - HIL_POWER_COVERAGE_OVERRIDE
       - TEST_MODELS
       - REUSE_FACTOR
       - CLOCK_PERIOD_NS
